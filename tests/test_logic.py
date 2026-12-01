@@ -41,6 +41,19 @@ def test_day_first_dates():
     assert list(d.dt.month) == [1, 1, 2, 3]
 
 
+def test_mixed_date_formats_in_one_file():
+    from gw.common import date_parser
+    s = pd.Series(["15-01-2026 10:00"] * 50 + ["2026-07-03T10:00:00", "2026-11-20T09:30:00"])
+    d = date_parser(s)(s)
+    assert d.notna().all() and d.iloc[-1].month == 11 and d.iloc[0].month == 1
+
+
+def test_reservoir_station_column():
+    from gw.supporting import res_map
+    m = res_map(["_id", "SlNo", "Station", "Agency", "State LGD Code", "State", "District LGD Code", "District", "Data Acquisition Time", "Manual Daily Reservoir water level (m)"])
+    assert m["name"] == "Station" and m["level"] == "Manual Daily Reservoir water level (m)" and m["code"] is None
+
+
 def test_quarterly_well_not_counted_missing():
     from gw.registry import frequency_profile
     cols = pd.date_range("2021-01-01", "2026-09-01", freq="MS")
@@ -96,7 +109,7 @@ def test_end_to_end_offline(tmp_path):
     assert r.returncode == 0, r.stdout[-3000:] + r.stderr[-3000:]
     out = tmp_path / "out"
     reg = pd.read_csv(out / "station_registry.csv")
-    assert len(reg) == 120 and set(reg.class_code) <= {"A", "A2", "B", "C", "D", "E", "F"}
+    assert len(reg) == 120 and pd.to_datetime(reg.latest_actual_obs_date).max() >= pd.Timestamp("2026-09-01") and set(reg.class_code) <= {"A", "A2", "B", "C", "D", "E", "F"}
     assert (reg.class_code == "E").sum() == 0                     # never inferred from missing data
     calc = pd.read_csv(out / "tabs" / "24_Calc_Validation.csv")
     assert (calc.Status.iloc[:5] == "PASS").all()

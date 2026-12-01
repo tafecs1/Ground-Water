@@ -27,7 +27,7 @@ for d, (la, lo) in districts.items():
                 rows.append(dict(**{"Station Code": code, "Station Name": f"Well {sid}", "State": "Tamil Nadu", "District": d, "Tehsil": teh, "Block": "",
                                     "Village": f"V{sid}", "Latitude": lat, "Longitude": lon, "Agency": "CGWB" if kind == "quarterly" else "State GWD",
                                     "Well Type": "Dug well", "Well Use": "Monitoring", "Well Depth": 40, "Aquifer Type": "Unconfined", "Major Aquifer": "Granite",
-                                    "Data Acquisition Time": (m + pd.Timedelta(days=int(rng.integers(0, 25)))).strftime("%d-%m-%Y 10:00"),
+                                    "Data Acquisition Time": (m + pd.Timedelta(days=int(rng.integers(0, 25)))).strftime("%d-%m-%Y 10:00" if m < pd.Timestamp("2026-07-01") else "%Y-%m-%dT10:00:00"),
                                     "Data Value": round(max(v, 0.1), 2), "Unit": "m"}))
 gw = pd.DataFrame(rows)
 dup = gw[gw["Station Code"] == "W00003"].copy(); dup["Latitude"] += .2; dup["Station Name"] = "Other well"; gw = pd.concat([gw, dup.head(10)])   # conflicting duplicate code
@@ -48,7 +48,7 @@ rs = []
 for i, d in enumerate(districts):
     for dd in pd.date_range("2016-01-01", "2026-11-25", freq="D"):
         lv = 300 + 8 * np.sin(2 * np.pi * (dd.dayofyear - 300) / 365) - (3 if d == "Beta" and dd.year == 2026 else 0) + rng.normal(0, .3)
-        rs.append({"Date": dd.strftime("%d/%m/%Y"), "Reservoir Name": f"Res {d}", "State": "Tamil Nadu", "District": d, "Reservoir Level (m)": round(lv, 2), "FRL (m)": 310})
+        rs.append({"Date": dd.strftime("%d/%m/%Y"), "Station": f"Res {d}", "State": "Tamil Nadu" if i < 3 else "Kerala", "District": d, "Reservoir Level (m)": round(lv, 2), "FRL (m)": 310})
 pd.DataFrame(rs).to_csv(os.path.join(D, "reservoir_level.csv"), index=False)
 
 ex = []

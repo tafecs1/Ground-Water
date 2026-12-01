@@ -2,6 +2,9 @@
 import os, re, time, shutil, warnings, datetime as dt
 warnings.filterwarnings("ignore", message="Parsing dates in")
 warnings.filterwarnings("ignore", message="Could not infer format")
+warnings.filterwarnings("ignore", message="Mean of empty slice")
+warnings.filterwarnings("ignore", message="All-NaN slice")
+warnings.filterwarnings("ignore", category=FutureWarning, message="Downcasting")
 import numpy as np, pandas as pd, requests
 from . import config as C
 
@@ -74,7 +77,15 @@ def date_parser(sample):
         except Exception: return 0.0
     a, b = rate(False), rate(True)
     dayfirst = b > a + 0.01
-    return lambda x: pd.to_datetime(x, errors="coerce", dayfirst=dayfirst)
+
+    def parse(x):
+        x = pd.Series(x)
+        d = pd.to_datetime(x, errors="coerce", dayfirst=dayfirst)
+        miss = d.isna() & x.notna() & x.astype(str).str.strip().ne("")
+        if miss.any():   # FIX: a file can switch timestamp format part-way (e.g. newer rows with a time part)
+            d.loc[miss] = pd.to_datetime(x[miss].astype(str).str.strip(), errors="coerce", dayfirst=dayfirst, format="mixed")
+        return d
+    return parse
 
 
 def validate_mapping(s, vmin, vmax, vname="", require_xy=True):
@@ -111,7 +122,7 @@ def find(q, must):
     return out
 
 
-def fetch(q, must, urls, name, prefer=None):
+def fetch(q, must, urls, name, prefer=None, strict=False, multi=False):
     """Explicit urls first; otherwise auto-discover on CKAN (prefer titles mentioning the run's states). Returns list of local paths."""
     if urls:
         out = []
@@ -125,9 +136,21 @@ def fetch(q, must, urls, name, prefer=None):
         register(name, f"CKAN search '{q}'", "NOT FOUND", detail="no matching CSV resource" + (" (offline)" if C.OFFLINE else "")); return []
     if prefer:
         pc = [z for z in c if any(p.lower() in z[1].lower() for p in prefer)]
+        if not pc and strict:
+            register(name, f"CKAN search '{q}'", "NOT FOUND", detail=f"no dataset title mentions {prefer}; candidates were other states: {[t[:60] for _, t, _ in c][:6]}")
+            note(f"{name}: no dataset for {prefer} (only other states found) -> skipped, set the URL variable instead"); return []
         c = pc or c
-    b, t, x = max(c, key=lambda z: z[2].get("last_modified") or ""); note(f"{name} using: {t}")
-    return [dl([f"{b}/en/datastore/dump/{x['id']}?bom=True", x.get("url")], f"{name}.csv", f"{name}: {t}")]
+    best = {}
+    for z in c:   # newest resource per dataset title
+        if z[1] not in best or (z[2].get("last_modified") or "") > (best[z[1]][2].get("last_modified") or ""): best[z[1]] = z
+    pick_ = sorted(best.values(), key=lambda z: z[2].get("last_modified") or "", reverse=True)
+    pick_ = pick_ if multi else pick_[:1]
+    out = []
+    for i, (b, t, x) in enumerate(pick_):
+        note(f"{name} using: {t}")
+        try: out.append(dl([f"{b}/en/datastore/dump/{x['id']}?bom=True", x.get("url")], f"{name}_{i}.csv" if multi else f"{name}.csv", f"{name}: {t}"))
+        except Exception as e: note(f"{name}: {e}")
+    return out
 
 
 def read_head(path):

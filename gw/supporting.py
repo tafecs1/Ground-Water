@@ -1,7 +1,7 @@
 """CELL 1 section B: rainfall, reservoir, extraction + the integrated tehsil table.
 FIX rainfall: maps 'state, district, date, daily actual, daily normal, daily departure per, daily category'.
 FIX reservoir: explicit column roles; works with water LEVEL only (no storage/capacity needed)."""
-import re
+import os, re
 import numpy as np, pandas as pd
 from . import config as C
 from .common import note, register, fetch, pick, nz, num, nump, lbl, date_parser, read_head
@@ -65,9 +65,9 @@ def rain(ctx):
 def res_map(cols):
     lv_ex = r"frl|full|mddl|max|min|dead|normal|last|avg|average|design|crest|mwl|elev.*crest|percent|%"
     m = {"date": pick(cols, [r"^date$", r"date", r"time"]),
-         "name": pick(cols, [r"reservoir.?name", r"project.?name", r"dam.?name", r"station.?name", r"^name$", r"^reservoir$", r"^project$", r"^dam$"],
+         "name": pick(cols, [r"reservoir.?name", r"project.?name", r"dam.?name", r"station.?name", r"^name$", r"^reservoir$", r"^project$", r"^dam$", r"^station$"],
                       r"level|storage|capacity|code|\bid\b|type|frl|area|elev|percent|%|volume"),
-         "code": pick(cols, [r"station.?code", r"reservoir.?code", r"^code$", r"\bid\b"], r"state|district"),
+         "code": pick(cols, [r"station.?code", r"reservoir.?code", r"^code$"], r"state|district|lgd"),
          "state": pick(cols, [r"^state"], r"code"), "district": pick(cols, [r"district"], r"code"),
          "level": pick(cols, [r"current.*level", r"present.*level", r"reservoir.?level", r"water.?level", r"^level", r"level"], lv_ex),
          "frl": pick(cols, [r"\bfrl\b", r"full.?reservoir.?level"]),
@@ -77,7 +77,8 @@ def res_map(cols):
 
 
 def reservoir(ctx):
-    paths = fetch("reservoir level storage", [r"reservoir", r"storage|level"], C.RESERVOIR_URL, "res")
+    paths = fetch("reservoir level storage", [r"reservoir", r"storage|level"], C.RESERVOIR_URL, "res",
+                  prefer=None if C.STATES == ["ALL"] else C.STATES, strict=C.STATES != ["ALL"], multi=True)
     outs = []
     for p in paths:
         cols = read_head(p); m = res_map(cols); note(f"reservoir columns: {cols}\n  mapped: {m}")
@@ -90,6 +91,9 @@ def reservoir(ctx):
         d = pd.read_csv(p, usecols=list({m[k] for k in ks}), encoding="utf-8-sig", low_memory=False)
         d = pd.DataFrame({k: d[m[k]] for k in ks})
         if "name" not in d: d["name"] = d["code"].astype(str)
+        if "state" in d and C.STATES != ["ALL"]:
+            d = d[d["state"].astype(str).map(nz).isin({nz(s) for s in C.STATES})]
+            if d.empty: register("Reservoir (CWC/India-WRIS)", p, "NO ROWS FOR STATE", p); continue
         d["name"] = d["name"].astype(str).str.strip()
         d["date"] = date_parser(d["date"])(d["date"])
         for k in ("level", "frl", "storage", "capacity"):
@@ -115,7 +119,7 @@ def reservoir(ctx):
             if "frl" in o: o["pct_of_frl"] = np.where(o["frl"] > 0, o["level"] / o["frl"] * 100, np.nan)
             o["reservoir_rag"] = np.select([o.years_of_history.fillna(0) < 3, o.level_percentile_same_period < 10, o.level_percentile_same_period < 33],
                                            ["No baseline", "Red", "Amber"], "Green")
-        o["reservoir_mode"] = mode
+        o["reservoir_mode"] = mode; o["source_file"] = os.path.basename(p)
         register("Reservoir (CWC/India-WRIS)", p, f"LOADED ({mode} mode)", p, rows=len(d), detail=f"mapping {m}; data up to {D.date()}")
         note(f"Reservoir data up to: {D.date()} ({mode} mode, {len(o)} reservoirs)"); outs.append(o)
     return pd.concat(outs, ignore_index=True) if outs else None
@@ -163,8 +167,12 @@ def run(ctx, book):
     if R is not None:
         rmax = R.month.max()
         book.put("6_Rain_District_Month", R[["state_name", "district_name", "month_lbl", "actual_mm", "normal_mm", "days", "day_coverage", "dev_pct", "imd_category", "imd_rag"]], colour=["imd_rag"])
-        rl = R[(R.month <= min(L, rmax)) & R.dev_pct.notna()].sort_values("month").groupby(["sk", "dk"]).tail(1)[["sk", "dk", "month_lbl", "dev_pct", "imd_rag"]] \
+        ok = R[R.dev_pct.notna()]
+        ref = ok[ok.month <= L].month.max() if (ok.month <= L).any() else ok.month.max()   # FIX: rain file may start after the GW month
+        if ref > L: note(f"Rainfall file starts after the groundwater month ({lbl(L)}): using latest rain month {lbl(ref)} (labelled)")
+        rl = ok[ok.month <= ref].sort_values("month").groupby(["sk", "dk"]).tail(1)[["sk", "dk", "month_lbl", "dev_pct", "imd_rag"]] \
             .rename(columns={"month_lbl": "rain_month", "dev_pct": "rain_dev_pct", "imd_rag": "rain_rag"})
+        note(f"Rainfall months available: {lbl(R.month.min())} to {lbl(rmax)}")
         if rmax < L - pd.DateOffset(months=2): rl["rain_rag"] = "Stale"; note(f"Rainfall stale (to {lbl(rmax)}): rain_rag='Stale', excluded from flag counts")
         U = U.merge(rl, on=["sk", "dk"], how="left"); note(f"Rain district match: {U.rain_month.notna().mean():.0%} of units")
         miss = U[U.rain_month.isna()][["state", "district"]].drop_duplicates()

@@ -240,10 +240,11 @@ def run(ctx, book):
     def rain_dev():
         if isinstance(gsat, pd.DataFrame) and "rain_dev_pct" in gsat:
             return gsat.set_index(KEYS).rain_dev_pct, "CHIRPS 90-day (satellite)"
-        if R is not None and R.month.max() >= L - pd.DateOffset(months=2):
-            w3 = R[(R.month <= L) & (R.month > L - pd.DateOffset(months=3)) & R.dev_pct.notna()].groupby(["sk", "dk"]).agg(a=("actual_mm", "sum"), n=("normal_mm", "sum"), k=("month", "nunique"))
-            r = (100 * (w3.a - w3.n) / w3.n.where(w3.n > 0)).where(w3.k >= 3)
-            return UN.assign(sk=UN.state.map(nz), dk=UN.district.map(nz)).join(r.rename("dev"), on=["sk", "dk"]).set_index(KEYS).dev, "IMD district 3-month cumulative"
+        if R is not None and R.dev_pct.notna().any() and R.month.max() >= L - pd.DateOffset(months=2):
+            ok = R[R.dev_pct.notna()]; ref = ok[ok.month <= L].month.max() if (ok.month <= L).any() else ok.month.max()
+            w3 = ok[(ok.month <= ref) & (ok.month > ref - pd.DateOffset(months=3))].groupby(["sk", "dk"]).agg(a=("actual_mm", "sum"), n=("normal_mm", "sum"), k=("month", "nunique"))
+            r = (100 * (w3.a - w3.n) / w3.n.where(w3.n > 0)).where(w3.k >= 2)
+            return UN.assign(sk=UN.state.map(nz), dk=UN.district.map(nz)).join(r.rename("dev"), on=["sk", "dk"]).set_index(KEYS).dev, f"IMD district cumulative, 3 months to {lbl(ref)}"
         return pd.Series(np.nan, index=base.index), "unavailable (no fresh rainfall)"
     RAIN, rain_src = rain_dev(); T0["rain_dev_pct"] = RAIN; T0["rain_source"] = rain_src
     if isinstance(gsat, pd.DataFrame) and "ndmi_vs_base" in gsat:

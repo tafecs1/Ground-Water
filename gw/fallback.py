@@ -203,7 +203,7 @@ def run(ctx, book):
 
     def tel_candidates(nwdp_host):
         best = {}
-        for b, t, x in find("ground water level telemetric DWLR", [r"telemetr|dwlr"]):
+        for b, t, x in find("ground water level telemetric DWLR", [r"telemetr|dwlr", r"ground ?water"]):
             if (b == C.NWDP) != nwdp_host: continue
             if nwdp_host and C.STATES != ["ALL"] and not any(s.lower() in t.lower() for s in C.STATES): continue
             if (b, t) not in best or (x.get("last_modified") or "") > (best[(b, t)][2].get("last_modified") or ""): best[(b, t)] = (b, t, x)

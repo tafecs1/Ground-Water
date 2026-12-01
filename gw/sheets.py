@@ -17,7 +17,9 @@ def _cv(x):
 
 
 def to_values(df):
-    df = df.copy().replace([np.inf, -np.inf], np.nan)
+    df = df.copy()
+    num_ = df.select_dtypes("number").columns
+    df[num_] = df[num_].mask(np.isinf(df[num_].astype(float)))
     for c in df.columns:
         if pd.api.types.is_datetime64_any_dtype(df[c]): df[c] = df[c].dt.strftime("%Y-%m-%d")
     df = df.round(2)
