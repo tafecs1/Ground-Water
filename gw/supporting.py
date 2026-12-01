@@ -4,7 +4,7 @@ FIX reservoir: explicit column roles; works with water LEVEL only (no storage/ca
 import os, re
 import numpy as np, pandas as pd
 from . import config as C
-from .common import note, register, fetch, pick, nz, num, nump, lbl, date_parser, read_head
+from .common import note, register, fetch, pick, nz, num, nump, lbl, date_parser, read_head, match_districts, INDIA_STATES
 
 CAT_ORDER = {"Red": 0, "Amber": 1, "Green": 2, "No baseline": 3}
 
@@ -56,6 +56,11 @@ def rain(ctx):
                                labels=["No rain", "Large deficient", "Deficient", "Normal", "Excess", "Large excess"], right=False).astype(str).replace("nan", "No data")
     r = r.rename(columns={"state": "state_name", "district": "district_name"})
     r["sk"], r["dk"], r["month_lbl"] = r.state_name.map(nz), r.district_name.map(nz), r.month.map(lbl)
+    st = ctx.get("st")
+    if st is not None:   # NEW: Dharampuri->Dharmapuri, Tuticorin->Thoothukudi, Nilgiri->Nilgiris ...
+        mp, log = match_districts(set(zip(r.sk, r.dk)), set(zip(st.state.map(nz), st.district.map(nz))))
+        r["dk"] = [mp.get(k, k[1]) for k in zip(r.sk, r.dk)]
+        if log: note(f"Rainfall district names matched: {', '.join(log)}"); register("Rainfall district name matching", "", "MATCHED", detail="; ".join(log))
     note("Rainfall data up to: " + lbl(r.month.max()) + f" | districts: {r[['sk', 'dk']].drop_duplicates().shape[0]}")
     ctx["rain_daily"] = D
     return r
@@ -77,8 +82,10 @@ def res_map(cols):
 
 
 def reservoir(ctx):
-    paths = fetch("reservoir level storage", [r"reservoir", r"storage|level"], C.RESERVOIR_URL, "res",
-                  prefer=None if C.STATES == ["ALL"] else C.STATES, strict=C.STATES != ["ALL"], multi=True)
+    mine = [s.lower() for s in C.STATES]
+    other = [s for s in INDIA_STATES if s not in mine]
+    excl = None if C.STATES == ["ALL"] else other     # national datasets (e.g. Central Water Commission) are kept and filtered by state
+    paths = fetch("reservoir level storage", [r"reservoir", r"storage|level"], C.RESERVOIR_URL, "res", exclude=excl, multi=True)
     outs = []
     for p in paths:
         cols = read_head(p); m = res_map(cols); note(f"reservoir columns: {cols}\n  mapped: {m}")
@@ -122,7 +129,17 @@ def reservoir(ctx):
         o["reservoir_mode"] = mode; o["source_file"] = os.path.basename(p)
         register("Reservoir (CWC/India-WRIS)", p, f"LOADED ({mode} mode)", p, rows=len(d), detail=f"mapping {m}; data up to {D.date()}")
         note(f"Reservoir data up to: {D.date()} ({mode} mode, {len(o)} reservoirs)"); outs.append(o)
-    return pd.concat(outs, ignore_index=True) if outs else None
+    if not outs: return None
+    o = pd.concat(outs, ignore_index=True)
+    st = ctx.get("st")
+    if st is not None and "district" in o:
+        disp = dict(zip(st.district.map(nz), st.district))
+        sk = o.state.map(nz) if "state" in o else pd.Series([nz(C.STATES[0])] * len(o))
+        mp, log = match_districts(set(zip(sk, o.district.map(nz))), set(zip(st.state.map(nz), st.district.map(nz))))
+        o["district_source"] = o.district
+        o["district"] = [disp.get(mp.get((a, nz(b)), nz(b)), b) for a, b in zip(sk, o.district)]
+        if log: note(f"Reservoir district names matched: {', '.join(log)}")
+    return o
 
 
 # ------------------------------------------ EXTRACTION ------------------------------------------

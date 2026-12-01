@@ -106,6 +106,35 @@ def validate_mapping(s, vmin, vmax, vname="", require_xy=True):
     return len(iss) == 0, iss
 
 
+INDIA_STATES = ["andhra pradesh", "arunachal pradesh", "assam", "bihar", "chhattisgarh", "goa", "gujarat", "haryana", "himachal pradesh", "jharkhand",
+                "karnataka", "kerala", "madhya pradesh", "maharashtra", "manipur", "meghalaya", "mizoram", "nagaland", "odisha", "orissa", "punjab",
+                "rajasthan", "sikkim", "tamil nadu", "telangana", "tripura", "uttar pradesh", "uttarakhand", "west bengal", "delhi", "jammu", "kashmir",
+                "ladakh", "puducherry", "pondicherry", "chandigarh", "andaman", "lakshadweep", "dadra", "daman"]
+DISTRICT_ALIASES = {"tuticorin": "thoothukudi", "thoothukkudi": "thoothukudi", "kanyakumari": "kanniyakumari", "kanchipuram": "kancheepuram",
+                    "villupuram": "viluppuram", "thiruvarur": "tiruvarur", "tirupattur": "tirupathur", "nilgiri": "nilgiris", "thenilgiris": "nilgiris",
+                    "teni": "theni", "dharampuri": "dharmapuri", "trichy": "tiruchirappalli", "tiruchchirappalli": "tiruchirappalli",
+                    "gurgaon": "gurugram", "allahabad": "prayagraj", "faizabad": "ayodhya", "gulbarga": "kalaburagi", "bellary": "ballari",
+                    "belgaum": "belagavi", "bangalore": "bengaluruurban", "mysore": "mysuru", "shimoga": "shivamogga", "tumkur": "tumakuru"}
+
+
+def match_districts(pairs_src, pairs_tgt, cutoff=0.8):
+    """NEW: map (state_key, district_key) of another dataset onto the groundwater district keys.
+    Exact -> alias -> close spelling within the same state. Returns {(sk, dk_src): dk_tgt} and a log list."""
+    import difflib
+    tgt = {}
+    for sk, dk in pairs_tgt: tgt.setdefault(sk, set()).add(dk)
+    out, log = {}, []
+    for sk, dk in pairs_src:
+        cands = tgt.get(sk, set())
+        if dk in cands: out[(sk, dk)] = dk; continue
+        a = DISTRICT_ALIASES.get(dk)
+        if a in cands: out[(sk, dk)] = a; log.append(f"{dk}->{a} (alias)"); continue
+        m = difflib.get_close_matches(dk, sorted(cands), 1, cutoff)
+        if m: out[(sk, dk)] = m[0]; log.append(f"{dk}->{m[0]} (spelling)")
+        else: out[(sk, dk)] = dk
+    return out, log
+
+
 def find(q, must):
     """Search CKAN portals for CSV resources whose title/name matches every regex in `must`."""
     out = []
@@ -122,7 +151,7 @@ def find(q, must):
     return out
 
 
-def fetch(q, must, urls, name, prefer=None, strict=False, multi=False):
+def fetch(q, must, urls, name, prefer=None, strict=False, multi=False, exclude=None):
     """Explicit urls first; otherwise auto-discover on CKAN (prefer titles mentioning the run's states). Returns list of local paths."""
     if urls:
         out = []
@@ -134,6 +163,10 @@ def fetch(q, must, urls, name, prefer=None, strict=False, multi=False):
     note(f"{name} candidates: {[(b.split('//')[1], t[:50], (x.get('last_modified') or '')[:10]) for b, t, x in c][:8]}")
     if not c:
         register(name, f"CKAN search '{q}'", "NOT FOUND", detail="no matching CSV resource" + (" (offline)" if C.OFFLINE else "")); return []
+    if exclude:
+        c = [z for z in c if not any(e in z[1].lower() for e in exclude)]
+        note(f"{name}: {len(c)} candidate(s) after removing other states' datasets: {sorted({t[:70] for _, t, _ in c})[:6]}")
+        if not c: register(name, f"CKAN search '{q}'", "NOT FOUND", detail="only other states' datasets found"); return []
     if prefer:
         pc = [z for z in c if any(p.lower() in z[1].lower() for p in prefer)]
         if not pc and strict:

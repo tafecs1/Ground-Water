@@ -205,6 +205,8 @@ def run(ctx, book):
         best = {}
         for b, t, x in find("ground water level telemetric DWLR", [r"telemetr|dwlr", r"ground ?water"]):
             if (b == C.NWDP) != nwdp_host: continue
+            tl = t.lower()   # FIX: titles like "Atmospheric Pressure ..., ... Ground Water Department" are not groundwater level
+            if re.search(r"pressure|temperature|rain|humid|wind|radiation|evapor|discharge|velocity|battery|sediment|quality", tl) or "level" not in tl: continue
             if nwdp_host and C.STATES != ["ALL"] and not any(s.lower() in t.lower() for s in C.STATES): continue
             if (b, t) not in best or (x.get("last_modified") or "") > (best[(b, t)][2].get("last_modified") or ""): best[(b, t)] = (b, t, x)
         return list(best.values())

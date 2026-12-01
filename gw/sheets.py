@@ -49,7 +49,7 @@ class Book:
             try: return f()
             except Exception as e:
                 if att == 5 or not re.search(r"429|quota|rate|500|502|503|timed out|Connection", str(e), re.I): raise
-                wait = 20 * (att + 1); note(f"Sheets busy on '{what}' ({str(e)[:80]}): retry in {wait}s"); time.sleep(wait)
+                wait = 35 * (att + 1); note(f"Sheets busy on '{what}' ({str(e)[:80]}): retry in {wait}s"); time.sleep(wait)
 
     def flush(self, order=None, log=None):
         if not self.gc or not self.sheet_id:
@@ -91,7 +91,7 @@ class Book:
                                         "format": {"backgroundColor": {"red": r_, "green": g_, "blue": b_}}}}}})
             self._retry(lambda: self.sh.batch_update({"requests": reqs}), f"format {name}")
             print(f"  sheet tab written: {name} ({len(vals) - 1} rows)", flush=True)
-            time.sleep(1.5)
+            time.sleep(4)
         if "Sheet1" in existing and "Sheet1" not in self.tabs and len(existing) > 1:
             try: self.sh.del_worksheet(existing["Sheet1"])
             except Exception: pass

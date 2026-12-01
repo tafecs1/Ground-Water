@@ -54,6 +54,26 @@ def test_reservoir_station_column():
     assert m["name"] == "Station" and m["level"] == "Manual Daily Reservoir water level (m)" and m["code"] is None
 
 
+def test_district_spelling_match():
+    from gw.common import match_districts
+    gw = {("tamilnadu", d) for d in ["dharmapuri", "thoothukudi", "nilgiris", "theni", "kancheepuram", "viluppuram", "chennai"]}
+    rn = {("tamilnadu", d) for d in ["dharampuri", "tuticorin", "nilgiri", "teni", "kanchipuram", "villupuram", "chennai"]}
+    mp, _ = match_districts(rn, gw)
+    assert {v for v in mp.values()} == {d for _, d in gw}
+
+
+def test_newest_source_picks_latest(tmp_path, monkeypatch):
+    from gw import config as C
+    monkeypatch.setattr(C, "DATA_DIR", str(tmp_path / "raw"))
+    from gw.core import newest_source
+    base = pd.DataFrame({"Station Code": ["A"] * 3, "Data Acquisition Time": ["2026-04-01", "2026-05-01", "2026-06-01"], "Ground Water Level": [3, 4, 5]})
+    old, new = tmp_path / "old.csv", tmp_path / "new.csv"
+    base.to_csv(old, index=False)
+    pd.concat([base, base.assign(**{"Data Acquisition Time": "2026-10-01"}).head(1)]).to_csv(new, index=False)
+    p = newest_source("Tamil Nadu", [str(old), str(new)])
+    assert pd.read_csv(p)["Data Acquisition Time"].max() == "2026-10-01"
+
+
 def test_quarterly_well_not_counted_missing():
     from gw.registry import frequency_profile
     cols = pd.date_range("2021-01-01", "2026-09-01", freq="MS")

@@ -34,9 +34,10 @@ def sources():
                 s_ = t[len(pre):].strip()
                 if C.STATES != ["ALL"] and s_.lower() not in want: continue
                 res = [x for x in p["resources"] if (x.get("format") or "").upper() == "CSV"]
-                if res:
-                    x = max(res, key=lambda z: z.get("last_modified") or "")
-                    out.append((s_, [f"{C.NWDP}/en/datastore/dump/{x['id']}?bom=True", x.get("url")]))
+                urls = []
+                for x in sorted(res, key=lambda z: z.get("last_modified") or "", reverse=True):
+                    urls += [x.get("url"), f"{C.NWDP}/en/datastore/dump/{x['id']}?bom=True"]   # FIX: the uploaded file can be newer than the datastore copy
+                if urls: out.append((s_, [u for u in urls if u][:6]))
         except Exception as e:
             note(f"NWDP CKAN API failed: {str(e)[:150]}"); register("NWDP CKAN search", f"{C.NWDP}/api/3/action/package_search", "FAILED", detail=e)
     if not out and [s.lower() for s in C.STATES] == ["tamil nadu"]: out = [("Tamil Nadu", [C.TN_FALLBACK])]
@@ -108,13 +109,41 @@ def load(path, st):
     return out, raw, attr
 
 
+def date_range_of(path):
+    cols = read_head(path); m = detect(cols)
+    if not m.get("date"): return pd.NaT, pd.NaT, 0
+    mn, mx, n, parse = pd.NaT, pd.NaT, 0, None
+    for ch in pd.read_csv(path, usecols=[m["date"]], chunksize=1_000_000, encoding="utf-8-sig", low_memory=False):
+        if parse is None: parse = date_parser(ch[m["date"]])
+        d = parse(ch[m["date"]]); d = d[d <= pd.Timestamp.now()]; n += len(ch)
+        if d.notna().any(): mn = d.min() if pd.isna(mn) else min(mn, d.min()); mx = d.max() if pd.isna(mx) else max(mx, d.max())
+    return mn, mx, n
+
+
+def newest_source(s_, urls):
+    """NEW: download each candidate (resource file and datastore dump) and keep the one whose data reaches furthest."""
+    best = None
+    for j, u in enumerate(urls):
+        try: p = dl([u], f"gw_{nz(s_)}_{j}.csv", f"Groundwater manual monthly - {s_} (candidate {j})")
+        except Exception as e: note(f"{s_} candidate {j} failed: {str(e)[:120]}"); continue
+        try: mn, mx, n = date_range_of(p)
+        except Exception as e: note(f"{s_} candidate {j} unreadable: {str(e)[:120]}"); continue
+        kind = "datastore dump" if "/datastore/dump/" in u else "resource file"
+        note(f"{s_} candidate {j} ({kind}): {n:,} rows, dates {mn.date() if pd.notna(mn) else '-'} to {mx.date() if pd.notna(mx) else '-'}")
+        register(f"Groundwater candidate - {s_}", u, "CHECKED", p, rows=n, detail=f"{kind}; dates {mn} to {mx}")
+        if pd.notna(mx) and (best is None or mx > best[1] or (mx == best[1] and n > best[2])): best = (p, mx, n, u)
+    if best is None: raise RuntimeError(f"no usable groundwater file for {s_}")
+    note(f"{s_}: using {best[3][:110]} (data to {best[1].date()})")
+    return best[0]
+
+
 # ------------------------------------ RUN ------------------------------------
 def run(ctx):
     SRC = sources(); note(f"State datasets found: {[s for s, _ in SRC]}")
     P, RAW, ATT, PATHS = [], [], [], []
     for i, (s_, u_) in enumerate(SRC):
         try:
-            p_ = dl(u_, f"gw_{nz(s_) or i}.csv", f"Groundwater manual monthly - {s_}")
+            p_ = newest_source(s_, u_) if len(u_) > 1 else dl(u_, f"gw_{nz(s_) or i}.csv", f"Groundwater manual monthly - {s_}")
             o, r, a = load(p_, s_)
             P.append(o); RAW.append(r); ATT.append(a); PATHS.append((s_, p_))
         except Exception as e:
