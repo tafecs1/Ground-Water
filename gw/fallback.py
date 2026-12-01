@@ -5,7 +5,8 @@ import numpy as np, pandas as pd
 from scipy import stats
 from sklearn.neighbors import BallTree
 from . import config as C
-from .common import note, register, dl, pick, num, lbl, find, read_head, validate_mapping, TODAY
+from .common import (note, register, dl, pick, num, lbl, nz, find, read_head, validate_mapping, date_parser, TODAY,
+                     ckan_search_all, gw_kind, title_states, is_national, resource_years, resource_matches_state, STATE_ALIASES)
 
 KEYS = ["state", "district", "unit"]
 BAND = C.YOY_BAND_M
@@ -155,39 +156,55 @@ def run(ctx, book):
         cols = [c.lower().strip() for c in read_head(path)]
         m = {"date": pick(cols, [r"^date$", r"date", r"time"]), "station": pick(cols, [r"station.?code", r"station.*id", r"^station"], r"name|type|status"),
              "value": pick(cols, [r"data.?value", r"depth", r"water.?level", r"^value"], r"well|lat|lon"), "type": pick(cols, [r"data.?type.?desc", r"data.?type"]),
-             "lat": pick(cols, [r"^lat"], r"long"), "lon": pick(cols, [r"^lon", r"^lng"])}
+             "lat": pick(cols, [r"^lat"], r"long"), "lon": pick(cols, [r"^lon", r"^lng"]),
+             "g_state": pick(cols, [r"^state$", r"^state.?name$"]), "g_dist": pick(cols, [r"^district$", r"^district.?name$"]),
+             "g_teh": pick(cols, [r"^tehsil$", r"taluk", r"^block$", r"mandal"], r"code")}
         miss = [k for k in ("date", "station", "value", "lat", "lon") if not m[k]]
+        geo = [k for k in ("g_state", "g_dist", "g_teh") if m[k]]
         if miss: slog(tier, label, resource, url, 0, None, "REJECTED", f"cannot map columns {miss}; file has {cols[:25]}"); return None
         use = {v for v in m.values() if v}; rn = {v: k for k, v in m.items() if v}
         rd = lambda **kw: pd.read_csv(path, usecols=lambda c: c.lower().strip() in use, encoding="utf-8-sig", low_memory=False, **kw)
         smp = rd(nrows=200_000); smp.columns = [c.lower().strip() for c in smp.columns]
         ok, iss = validate_mapping(smp.rename(columns=rn), C.MIN_VAL, C.MAX_VAL, m["value"])
         if not ok: slog(tier, label, resource, url, 0, None, "REJECTED", "column validation failed: " + "; ".join(iss)); return None
-        parts = []; nrows = 0
+        parts = []; nrows = 0; tparse = date_parser(smp[m["date"]])
+        gagg = {k: (k, "first") for k in geo}
         for ch in rd(chunksize=1_000_000):
             ch.columns = [c.lower().strip() for c in ch.columns]; ch = ch.rename(columns=rn)
-            ch["date"] = pd.to_datetime(ch["date"], errors="coerce"); ch = ch[ch.date >= TODAY - pd.Timedelta(days=430)]
+            ch["date"] = tparse(ch["date"]); ch = ch[ch.date >= TODAY - pd.Timedelta(days=430)]
             if "type" in ch:
                 t = ch.type.astype(str); ch = ch[t.str.contains(r"level|depth", case=False) & ~t.str.contains("discharge", case=False)]
             ch["value"], ch["lat"], ch["lon"] = num(ch.value), num(ch.lat), num(ch.lon)
             ch = ch[ch.value.between(C.MIN_VAL, C.MAX_VAL)]
             if ch.empty: continue
             nrows += len(ch); ch["station"], ch["date"] = ch.station.astype(str), ch.date.dt.normalize()
-            parts.append(ch.groupby(["station", "date"], as_index=False).agg(v=("value", "mean"), lat=("lat", "first"), lon=("lon", "first")))
+            parts.append(ch.groupby(["station", "date"], as_index=False).agg(v=("value", "mean"), lat=("lat", "first"), lon=("lon", "first"), **gagg))
         if not parts: slog(tier, label, resource, url, 0, None, "STALE", "no valid readings in the last 430 days"); return None
-        d = pd.concat(parts).groupby(["station", "date"], as_index=False).agg(v=("v", "mean"), lat=("lat", "first"), lon=("lon", "first"))
+        d = pd.concat(parts).groupby(["station", "date"], as_index=False).agg(v=("v", "mean"), lat=("lat", "first"), lon=("lon", "first"), **gagg)
         last = d.date.max(); fresh = (TODAY - last).days <= C.FRESH_TEL_DAYS
         mc = mcoords()
         if mc.empty: slog(tier, label, resource, url, nrows, last, "REJECTED", "no manual-well coordinates to assign tehsils"); return None
         tree = BallTree(np.radians(mc[["lat", "lon"]].values), metric="haversine")
-        ts = d.drop_duplicates("station")[["station", "lat", "lon"]].dropna()
+        ts = d.drop_duplicates("station")[["station", "lat", "lon"] + geo].dropna(subset=["lat", "lon"])
         dist, idx = tree.query(np.radians(ts[["lat", "lon"]].values), k=1); ts["km"], ts["mkey"] = dist[:, 0] * 6371.0, mc.key.values[idx[:, 0]]
-        okw = ts[ts.km <= C.TEL_MAX_KM].join(meta0[K], on="mkey").dropna(subset=["unit"])
+        near = ts[ts.km <= C.TEL_MAX_KM].join(meta0[K], on="mkey").dropna(subset=["unit"]).assign(how="nearest manual well")
+        okw = near
+        if len(geo) == 3:   # NEW: the telemetry file's own state/district/tehsil, when it matches a unit that has manual wells
+            uk = meta0[K].drop_duplicates(["state", "district", "unit"])
+            lk = {(nz(a), nz(b), nz(c)): (a, b, c, e) for a, b, c, e in uk.itertuples(index=False)}
+            hit = [lk.get((nz(a), nz(b), nz(c))) for a, b, c in zip(ts.g_state, ts.g_dist, ts.g_teh)]
+            byname = ts[[h is not None for h in hit]].copy()
+            if len(byname):
+                byname[K] = pd.DataFrame([h for h in hit if h is not None], index=byname.index, columns=K)
+                okw = pd.concat([byname.assign(how="tehsil name in file"), near[~near.station.isin(byname.station)]], ignore_index=True)
         COV.append(dict(tier=tier, source=label, wells_with_data=len(ts), matched_to_unit=len(okw), unmatched=len(ts) - len(okw), pct_matched=round(100 * len(okw) / max(len(ts), 1), 1)))
-        UNM.append(ts[ts.km > C.TEL_MAX_KM].assign(tier=tier, source=label)[["tier", "source", "station", "lat", "lon", "km"]])
+        UNM.append(ts[~ts.station.isin(okw.station)].assign(tier=tier, source=label)[["tier", "source", "station", "lat", "lon", "km"]])
         d = d.merge(okw[["station"] + K], on="station"); d["month"] = d.date.dt.to_period("M").dt.to_timestamp()
         smt = d.groupby(["station", "month"] + K).agg(v=("v", "mean"), days=("date", "nunique")).reset_index()
-        full = smt[smt.days >= C.TEL_MIN_DAYS]; cn = full.groupby("month").station.nunique()
+        full = smt[smt.days >= C.TEL_MIN_DAYS]
+        if full.empty and smt.days.median() <= 2:   # NEW: monthly telemetry product (one value per month) is accepted as is
+            full = smt; note(f"{label}: monthly telemetry values (one per month) used as monthly readings")
+        cn = full.groupby("month").station.nunique()
         if cn.empty: slog(tier, label, resource, url, nrows, last, "INSUFFICIENT", f"no month with >= {C.TEL_MIN_DAYS} days of readings"); return None
         Tm = cn[cn >= .5 * cn.max()].index.max()
         cur = full[full.month == Tm].set_index("station"); prev = full[full.month == Tm - pd.DateOffset(years=1)].set_index("station")
@@ -202,15 +219,29 @@ def run(ctx, book):
         return g
 
     def tel_candidates(nwdp_host):
-        best = {}
-        for b, t, x in find("ground water level telemetric DWLR", [r"telemetr|dwlr", r"ground ?water"]):
-            if (b == C.NWDP) != nwdp_host: continue
-            tl = t.lower()   # FIX: titles like "Atmospheric Pressure ..., ... Ground Water Department" are not groundwater level
-            if re.search(r"pressure|temperature|rain|humid|wind|radiation|evapor|discharge|velocity|battery|sediment|quality", tl) or "level" not in tl: continue
-            if nwdp_host and C.STATES != ["ALL"] and not any(s.lower() in t.lower() for s in C.STATES): continue
-            if (b, t) not in best or (x.get("last_modified") or "") > (best[(b, t)][2].get("last_modified") or ""): best[(b, t)] = (b, t, x)
-        out = sorted(best.values(), key=lambda z: z[2].get("last_modified") or "", reverse=True)
-        if len(out) > C.MAX_TEL_FILES: note(f"Telemetry: {len(out)} datasets found, using newest {C.MAX_TEL_FILES} (GW_MAX_TEL_FILES)")
+        if not nwdp_host:   # T1: India-WRIS mirrors on other CKAN portals
+            best = {}
+            for b, t, x in find("ground water level telemetric DWLR", [r"telemetr|dwlr", r"ground ?water"]):
+                if b == C.NWDP or gw_kind(t) != "telemetry": continue
+                if (b, t) not in best or (x.get("last_modified") or "") > (best[(b, t)][2].get("last_modified") or ""): best[(b, t)] = (b, t, x)
+            return list(best.values())[:C.MAX_TEL_FILES]
+        if C.OFFLINE: return []
+        want = None if C.STATES == ["ALL"] else [STATE_ALIASES.get(s_.lower(), s_.lower()) for s_ in C.STATES]
+        out = []
+        for p in ckan_search_all("ground water level"):     # FIX: full catalogue, groundwater-LEVEL telemetry only
+            t = p["title"]
+            if gw_kind(t) != "telemetry": continue
+            nat, sts = is_national(t), title_states(t)
+            if want and not nat and not (set(sts) & set(want)): continue
+            for x in p.get("resources", []):
+                if (x.get("format") or "").upper() != "CSV": continue
+                nm = f"{x.get('name', '')} {x.get('url', '')}"; yr = resource_years(nm)
+                if yr and yr[1] < TODAY.year - 1: continue          # telemetry is only used for the last ~14 months
+                if nat and want and not resource_matches_state(nm, want): continue
+                out.append((C.NWDP, t, x))
+        out = sorted(out, key=lambda z: (not any(w in z[1].lower() for w in (want or [])), -(resource_years(z[2].get("name", "")) or (0, 0))[1],
+                                         z[2].get("last_modified") or ""))
+        note(f"Telemetry groundwater-level files found: {len(out)}; using up to {C.MAX_TEL_FILES}: {[t[:60] for _, t, _ in out[:C.MAX_TEL_FILES]]}")
         return out[:C.MAX_TEL_FILES]
 
     def run_tier(tier, name, loader):
@@ -226,7 +257,7 @@ def run(ctx, book):
     def t2():
         c = tel_candidates(True)
         if not c: slog(2, "NWDP state telemetry", "", "", 0, None, "NOT FOUND", "no state-specific telemetric dataset discovered on NWDP"); return []
-        return [tel_signal(dl([f"{b}/en/datastore/dump/{x['id']}?bom=True", x.get("url")], f"tel2_{x['id'][:8]}.csv", t), f"NWDP: {t[:55]}", 2, x.get("name", ""), x.get("url")) for b, t, x in c]
+        return [tel_signal(dl([x.get("url"), f"{b}/en/datastore/dump/{x['id']}?bom=True"], f"tel2_{x['id'][:8]}.csv", t), f"NWDP: {t[:55]} | {x.get('name', '')[:40]}", 2, x.get("name", ""), x.get("url")) for b, t, x in c]
 
     def collect(tier, f):
         r = run_tier(tier, f"T{tier}", f) or []; r = [g for g in r if g is not None]

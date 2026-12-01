@@ -67,7 +67,7 @@ def actual_vs_estimated(ctx, book):
 def readme(ctx, book):
     L = ctx["L"]; cs = ctx["cov_summary"]
     rows = [("Purpose", "India groundwater watch at tehsil level (screening, not an official declaration)"),
-            ("Run date", str(TODAY.date())), ("States", ", ".join(s for s, _ in ctx["SRC"])),
+            ("Run date", str(TODAY.date())), ("States", ", ".join(sorted(ctx["st"].state.unique()))), ("Groundwater files used", len(ctx["SRC"])),
             ("Groundwater source", "National Water Data Portal (NWIC, Ministry of Jal Shakti) 'Ground Water Level Manual Monthly'"),
             ("Groundwater period", f"{C.START_YEAR} to {lbl(ctx['spm'].columns.max())}"), ("Latest usable month", lbl(L)),
             ("Units", "Depth to water in m below ground level (higher = deeper = worse); rainfall mm; reservoir % / m"),

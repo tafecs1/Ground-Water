@@ -129,6 +129,45 @@ def test_sheet_cell_budget(tmp_path, monkeypatch):
     assert "README" in gc.sh.ws and "BIG" not in gc.sh.ws
 
 
+def test_catalogue_discovery(monkeypatch, tmp_path):
+    from gw import config as C, core
+    from gw.common import gw_kind
+    assert gw_kind("Ground Water Level (Manual - Quarterly), Central Ground Water Board") == "manual"
+    assert gw_kind("Ground Water Manual Monthly Kerala") == "manual"
+    assert gw_kind("Ground Water Level (Telemetry - Six Hourly), Tamil Nadu Surface Water and Ground Water Departments") == "telemetry"
+    for t in ("Atmospheric Pressure (Telemetry - Hourly), Tamil Nadu Surface Water Ground Water Department", "Ground Water Quality (Manual - Physical Parameters), Central Ground Water Board (CGWB)",
+              "River Water Level (Telemetry - Hourly), Andhra Pradesh Ground Water Department", "Rainfall (Telemetry - Hourly), Andhra Pradesh Ground Water Department"):
+        assert gw_kind(t) is None, t
+    R = lambda n: {"format": "CSV", "name": n, "url": f"https://x/{n}", "id": n}
+    pk = [{"id": "1", "title": "Ground Water Level Manual Monthly Tamil Nadu", "resources": [R("gwl_man_tn_1970_2026.csv")]},
+          {"id": "2", "title": "Ground Water Level (Manual - Quarterly), Central Ground Water Board",
+           "resources": [R("GWL_Manual_Quarterly_CGWB_TN_2021_2026.csv"), R("GWL_Manual_Quarterly_CGWB_TN_1991_2020.csv"), R("GWL_Manual_Quarterly_CGWB_KL_2021_2026.csv")]},
+          {"id": "3", "title": "Ground Water Level (Manual - Quarterly), Tamil Nadu SW GW Department", "resources": [R("tn_q_2021_2026.csv")]},
+          {"id": "4", "title": "Ground Water Level (Manual - Monthly), Maharashtra Ground Water Department", "resources": [R("mh_2021_2026.csv")]},
+          {"id": "5", "title": "Ground Water Quality (Manual - Chemical Parameters), Central Ground Water Board (CGWB)", "resources": [R("q.csv")]}]
+    monkeypatch.setattr(core, "ckan_search_all", lambda q: pk)
+    monkeypatch.setattr(C, "OFFLINE", False); monkeypatch.setattr(C, "GW_FILES", {}); monkeypatch.setattr(C, "STATES", ["Tamil Nadu"])
+    names = sorted(i["label"].split(" | ")[1] for i in core.sources())
+    assert names == ["GWL_Manual_Quarterly_CGWB_TN_2021_2026.csv", "gwl_man_tn_1970_2026.csv", "tn_q_2021_2026.csv"]
+    monkeypatch.setattr(C, "STATES", ["ALL"])
+    assert len(core.sources()) == 5      # TN x2, CGWB TN + KL (2021+), Maharashtra
+
+
+def test_national_file_state_filter_and_prefix(tmp_path, monkeypatch):
+    from gw import config as C
+    monkeypatch.setattr(C, "START_YEAR", 2021)
+    from gw.core import load
+    rows = []
+    for st, la in (("TAMIL NADU", 11.0), ("KERALA", 10.0)):
+        for k in range(30):
+            for m in pd.date_range("2021-01-01", "2026-08-01", freq="QS"):
+                rows.append({"Station Code": f"S{k}", "State": st, "District": "D", "Tehsil": "T", "Latitude": la + k / 100, "Longitude": 77,
+                             "Data Acquisition Time": m.strftime("%Y-%m-%d"), "Ground Water Level": 5 + k / 10})
+    p = tmp_path / "cgwb.csv"; pd.DataFrame(rows).to_csv(p, index=False)
+    o, r, a = load(str(p), "", keep={"tamilnadu"}, prefix="CGWB-")
+    assert set(o.state) == {"Tamil Nadu"} and o.station.str.startswith("CGWB-").all() and len(r) == 30
+
+
 def test_end_to_end_offline(tmp_path):
     subprocess.run([sys.executable, os.path.join(ROOT, "tests", "make_fixtures.py")], check=True)
     fx = os.path.join(ROOT, "tests", "fixtures")

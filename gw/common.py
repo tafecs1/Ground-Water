@@ -117,6 +117,62 @@ DISTRICT_ALIASES = {"tuticorin": "thoothukudi", "thoothukkudi": "thoothukudi", "
                     "belgaum": "belagavi", "bangalore": "bengaluruurban", "mysore": "mysuru", "shimoga": "shivamogga", "tumkur": "tumakuru"}
 
 
+STATE_CODES = {"andhra pradesh": ["AP"], "arunachal pradesh": ["AR"], "assam": ["AS"], "bihar": ["BR", "BH"], "chhattisgarh": ["CG", "CT", "CH"],
+               "goa": ["GA", "GO"], "gujarat": ["GJ", "GU"], "haryana": ["HR", "HA"], "himachal pradesh": ["HP"], "jharkhand": ["JH", "JR"],
+               "karnataka": ["KA", "KR"], "kerala": ["KL", "KE"], "madhya pradesh": ["MP"], "maharashtra": ["MH", "MA"], "manipur": ["MN"],
+               "meghalaya": ["ML", "ME"], "mizoram": ["MZ", "MI"], "nagaland": ["NL", "NA"], "odisha": ["OD", "OR"], "punjab": ["PB", "PU"],
+               "rajasthan": ["RJ", "RA"], "sikkim": ["SK"], "tamil nadu": ["TN"], "telangana": ["TS", "TG", "TL"], "tripura": ["TR"],
+               "uttar pradesh": ["UP"], "uttarakhand": ["UK", "UT", "UA"], "west bengal": ["WB"], "delhi": ["DL", "DE"], "jammu and kashmir": ["JK"],
+               "ladakh": ["LA", "LD"], "puducherry": ["PY", "PD", "PO"], "chandigarh": ["CH"], "andaman and nicobar islands": ["AN"],
+               "lakshadweep": ["LK", "LD"], "dadra and nagar haveli and daman and diu": ["DN", "DD"]}
+STATE_ALIASES = {"upgw": "uttar pradesh", "orissa": "odisha", "pondicherry": "puducherry", "tamilnadu": "tamil nadu", "j&k": "jammu and kashmir"}
+
+
+def ckan_search_all(q, base=None, rows=1000):
+    """NEW: every package for a query (pages through the whole catalogue, not just the first 100)."""
+    base = base or C.NWDP; out, start = [], 0
+    while True:
+        r = requests.get(f"{base}/api/3/action/package_search", params={"q": q, "rows": rows, "start": start}, headers=H, timeout=180)
+        r.raise_for_status(); res = r.json()["result"]; out += res["results"]; start += rows
+        if start >= res["count"] or not res["results"]: return out
+
+
+def gw_kind(title):
+    """'manual' / 'telemetry' for groundwater-LEVEL datasets, None for anything else (quality, rain, river, pressure ...)."""
+    t = str(title).lower().replace("graund", "ground")
+    if not re.search(r"ground ?water", t): return None
+    if re.search(r"quality|temperature|pressure|rainfall|river|reservoir|canal|humid|wind|radiation|sunshine|snow|sediment|discharge|scada", t): return None
+    if "manual" in t: return "manual"
+    if "telemetr" in t or "dwlr" in t: return "telemetry"
+    return None
+
+
+def title_states(title):
+    t = " " + re.sub(r"[^a-z& ]", " ", str(title).lower()) + " "
+    found = [s for s in STATE_CODES if f" {s} " in t]
+    found += [v for k, v in STATE_ALIASES.items() if f" {k} " in t and v not in found]
+    return found
+
+
+def is_national(title):
+    return bool(re.search(r"central ground ?water board|\bcgwb\b", str(title).lower()))
+
+
+def resource_years(text):
+    ys = [int(y) for y in re.findall(r"(?<!\d)(19[5-9]\d|20\d\d)(?!\d)", str(text))]
+    return (min(ys), max(ys)) if ys else None
+
+
+def resource_matches_state(text, states):
+    """True if a national-dataset file name carries one of the states' codes (e.g. ..._TN_2021_2026.csv) or name."""
+    up = "_" + re.sub(r"[^A-Z0-9]+", "_", str(text).upper()) + "_"
+    low = str(text).lower()
+    for s in states:
+        if s in low or s.replace(" ", "") in low.replace(" ", ""): return True
+        if any(f"_{c}_" in up for c in STATE_CODES.get(s, [])): return True
+    return False
+
+
 def match_districts(pairs_src, pairs_tgt, cutoff=0.8):
     """NEW: map (state_key, district_key) of another dataset onto the groundwater district keys.
     Exact -> alias -> close spelling within the same state. Returns {(sk, dk_src): dk_tgt} and a log list."""

@@ -25,11 +25,13 @@ def run(ctx, book):
     # ===================================== A. DATA-QUALITY AUDIT =====================================
     def raw_rows():
         parts = []
-        for s_, p in ctx["gw_paths"]:
+        for s_, p, keep_, pre_ in ctx["gw_paths"]:
             cols = read_head(p); m = detect(cols)
             ks = [k for k in ("date", "station", "value", "state", "district", "tehsil", "block", "lat", "lon") if m.get(k)]; rn = {m[k]: k for k in ks}
             extra = [c for c in cols if re.search(r"estimat|remark|flag|quality|\bqc\b|source|status|method|type|agency", c, re.I) and c not in rn]
             d = pd.read_csv(p, usecols=list(rn) + extra, encoding="utf-8-sig", low_memory=False).rename(columns=rn); d["file_state"] = s_
+            d["station"] = pre_ + d["station"].astype(str).str.strip()
+            if keep_ and "state" in d: d = d[d["state"].fillna("").astype(str).str.strip().str.title().map(nz).isin(keep_)]
             d["date_p"] = date_parser(d["date"].head(200_000))(d["date"]); parts.append(d)
         return pd.concat(parts, ignore_index=True) if parts else pd.DataFrame()
 
@@ -40,7 +42,7 @@ def run(ctx, book):
         d = d[(d.date_p >= pd.Timestamp(START_YEAR, 1, 1)) | d.date_p.isna()].copy()
         for c in GEO: d[c] = d[c].fillna("").astype(str).str.strip().str.title() if c in d else ""
         d["state"] = d.state.where(d.state != "", d.file_state.str.title())
-        d["station"] = d.station.astype(str).str.strip(); d["skey"] = d.state + "|" + d.station
+        d["skey"] = d.state + "|" + d.station
         f = pd.DataFrame(index=d.index)
         f["bad_date"] = d.date_p.isna(); f["future_dated"] = d.date_p > pd.Timestamp.now()
         f["missing_value"] = d["value"].isna(); f["non_numeric"] = d["value"].notna() & d.val.isna()

@@ -2,7 +2,8 @@
 import calendar
 import numpy as np, pandas as pd, requests
 from . import config as C
-from .common import note, register, dl, pick, nz, num, lbl, date_parser, validate_mapping, read_head, H, TODAY
+from .common import (note, register, dl, pick, nz, num, lbl, date_parser, validate_mapping, read_head, H, TODAY,
+                     ckan_search_all, gw_kind, title_states, is_national, resource_years, resource_matches_state, STATE_ALIASES)
 from .trends import station_trends, unit_trends
 
 GEO = ["state", "district", "tehsil", "block"]
@@ -21,28 +22,38 @@ ATTR = {  # NEW: station attributes kept for the registry (only if the file has 
 
 # ------------------------------------ A1. SOURCES ------------------------------------
 def sources():
+    """NEW: finds EVERY manual groundwater-level dataset on NWDP (state departments + the national CGWB dataset),
+    keeps files whose years reach the start year, and for a state run keeps only that state's files/rows."""
     if C.GW_FILES:
-        return [(s, [u]) for s, u in C.GW_FILES.items()]
-    out = []
+        return [dict(label=s, state=s, national=False, urls=[u]) for s, u in C.GW_FILES.items()]
+    items = []
+    want = None if C.STATES == ["ALL"] else [STATE_ALIASES.get(s.lower(), s.lower()) for s in C.STATES]
     if not C.OFFLINE:
         try:
-            r = requests.get(f"{C.NWDP}/api/3/action/package_search", params={"q": "Ground Water Level Manual Monthly", "rows": 100}, headers=H, timeout=60)
-            r.raise_for_status(); want = [s.lower() for s in C.STATES]
-            for p in r.json()["result"]["results"]:
-                t, pre = p["title"], "ground water level manual monthly"
-                if not t.lower().startswith(pre): continue
-                s_ = t[len(pre):].strip()
-                if C.STATES != ["ALL"] and s_.lower() not in want: continue
-                res = [x for x in p["resources"] if (x.get("format") or "").upper() == "CSV"]
-                urls = []
-                for x in sorted(res, key=lambda z: z.get("last_modified") or "", reverse=True):
-                    urls += [x.get("url"), f"{C.NWDP}/en/datastore/dump/{x['id']}?bom=True"]   # FIX: the uploaded file can be newer than the datastore copy
-                if urls: out.append((s_, [u for u in urls if u][:6]))
+            pk = {}
+            for q in ("ground water level", "ground water manual"):
+                for p in ckan_search_all(q): pk[p["id"]] = p
+            for p in pk.values():
+                t = p["title"]
+                if gw_kind(t) != "manual": continue
+                nat, sts = is_national(t), title_states(t)
+                if not nat and not sts: note(f"Groundwater dataset with unknown state skipped: {t}"); continue
+                if want and not nat and not (set(sts) & set(want)): continue
+                for x in p.get("resources", []):
+                    if (x.get("format") or "").upper() != "CSV": continue
+                    nm = f"{x.get('name', '')} {x.get('url', '')}"
+                    yr = resource_years(nm)
+                    if yr and yr[1] < C.START_YEAR: continue          # older-period files are not needed for 2021+ analysis
+                    if nat and want and not resource_matches_state(nm, want): continue
+                    items.append(dict(label=f"{t} | {x.get('name', '')}"[:160], state=("" if nat else sts[0].title()), national=nat,
+                                      urls=[x.get("url"), f"{C.NWDP}/en/datastore/dump/{x['id']}?bom=True"], years=yr))
+            note(f"NWDP manual groundwater files selected: {len(items)} from {len({i['label'].split(' | ')[0] for i in items})} dataset(s)")
+            for it in items: register("Groundwater file selected", it["urls"][0], "SELECTED", detail=it["label"])
         except Exception as e:
             note(f"NWDP CKAN API failed: {str(e)[:150]}"); register("NWDP CKAN search", f"{C.NWDP}/api/3/action/package_search", "FAILED", detail=e)
-    if not out and [s.lower() for s in C.STATES] == ["tamil nadu"]: out = [("Tamil Nadu", [C.TN_FALLBACK])]
-    if not out: raise RuntimeError("No NWDP groundwater dataset found for GW_STATES (check spelling, or set GW_FILES)")
-    return out
+    if not items and want == ["tamil nadu"]: items = [dict(label="Tamil Nadu (fallback link)", state="Tamil Nadu", national=False, urls=[C.TN_FALLBACK])]
+    if not items: raise RuntimeError("No NWDP groundwater dataset found for GW_STATES (check spelling, or set GW_FILES)")
+    return items
 
 
 def detect(cols):
@@ -57,7 +68,7 @@ def detect(cols):
     m.update(C.COLMAP); return m
 
 
-def load(path, st):
+def load(path, st, keep=None, prefix=""):
     """Returns monthly station means (>= START_YEAR) + full-history station statistics + station attributes."""
     cols = read_head(path); m = detect(cols)
     mapped = {k: v for k, v in m.items() if v}; note(f"{st} columns: {cols}\n  mapped: {mapped}")
@@ -77,9 +88,12 @@ def load(path, st):
     for ch in pd.read_csv(path, usecols=use, chunksize=500_000, encoding="utf-8-sig", low_memory=False):
         ch = ch.rename(columns=rn)
         ch["station"] = ch["station"].astype(str).str.strip(); ch = ch[~ch.station.isin(["", "nan", "None"])].copy()
+        if prefix: ch["station"] = prefix + ch["station"]              # NEW: CGWB codes kept apart from state-department codes
         ch["date"] = to_date(ch["date"]); vraw = ch["value"]; ch["value"] = pd.to_numeric(vraw, errors="coerce")
         for c in GEO: ch[c] = ch[c].fillna("").astype(str).str.strip().str.title() if c in ch else ""
-        ch["state"] = ch.state.where(ch.state != "", st.title())          # FIX: blank state -> file's state (stable station keys)
+        ch["state"] = ch.state.where(ch.state != "", st.title() or "Unknown")   # FIX: blank state -> file's state (stable station keys)
+        if keep: ch = ch[ch.state.map(nz).isin(keep)]
+        if ch.empty: continue
         ch["valid"] = ch.date.notna() & (ch.date <= now) & ch.value.between(C.MIN_VAL, C.MAX_VAL)
         ch["neg"] = ch.value < C.MIN_VAL
         ch["oor"] = ch.value.notna() & ~ch.value.between(C.MIN_VAL, C.MAX_VAL)
@@ -95,6 +109,7 @@ def load(path, st):
         if a.empty: continue
         a["month"] = a.date.dt.to_period("M").dt.to_timestamp()
         parts.append(a.groupby(["station", "month"] + GEO, as_index=False).value.mean())
+    if not raw: raise ValueError(f"no rows for the selected state(s) in this file")
     raw = pd.concat(raw).groupby(level=[0, 1]).sum()
     if last:
         L_ = pd.concat(last).reset_index().sort_values("last_obs")
@@ -139,19 +154,29 @@ def newest_source(s_, urls):
 
 # ------------------------------------ RUN ------------------------------------
 def run(ctx):
-    SRC = sources(); note(f"State datasets found: {[s for s, _ in SRC]}")
+    SRC = sources()
+    keep = None if C.STATES == ["ALL"] else {nz(STATE_ALIASES.get(s.lower(), s)) for s in C.STATES}
     P, RAW, ATT, PATHS = [], [], [], []
-    for i, (s_, u_) in enumerate(SRC):
+    for i, it in enumerate(SRC):
+        lab, s_ = it["label"], it["state"]
         try:
-            p_ = newest_source(s_, u_) if len(u_) > 1 else dl(u_, f"gw_{nz(s_) or i}.csv", f"Groundwater manual monthly - {s_}")
-            o, r, a = load(p_, s_)
-            P.append(o); RAW.append(r); ATT.append(a); PATHS.append((s_, p_))
+            p_ = dl([u for u in it["urls"] if u], f"gw_{i:03d}_{nz(lab)[:40]}.csv", f"Groundwater manual - {lab}")
+            pre = "CGWB-" if it.get("national") else ""
+            o, r, a = load(p_, s_, keep=keep if it.get("national") else None, prefix=pre)
+            P.append(o); RAW.append(r); ATT.append(a); PATHS.append((s_ or "Unknown", p_, keep if it.get("national") else None, pre))
         except Exception as e:
-            note(f"GW state SKIPPED {s_}: {str(e)[:300]}"); register(f"Groundwater manual monthly - {s_}", u_[0] if u_ else "", "SKIPPED", detail=e)
-    if not P: raise RuntimeError("No groundwater state loaded (see source register / log)")
+            note(f"GW file SKIPPED {lab}: {str(e)[:300]}"); register(f"Groundwater manual - {lab}", it["urls"][0], "SKIPPED", detail=e)
+    if not P: raise RuntimeError("No groundwater file loaded (see source register / log)")
     sm = pd.concat(P, ignore_index=True)
     sm["station"] = sm.state + "|" + sm.station
-    raw = pd.concat(RAW, ignore_index=True); raw["key"] = raw.state + "|" + raw.station
+    raw = pd.concat(RAW, ignore_index=True)
+    for c in ("first_obs", "last_obs", "last_value"):
+        if c not in raw: raw[c] = pd.NaT if c != "last_value" else np.nan
+    cnt = [c for c in ("rows_raw", "rows_valid", "rows_negative", "rows_out_of_range", "rows_future", "rows_bad_date", "n_obs") if c in raw]
+    raw = raw.sort_values("last_obs").groupby(["state", "station"]).agg(**{c: (c, "sum") for c in cnt}, first_obs=("first_obs", "min"), last_obs=("last_obs", "max"),
+                                                                        last_value=("last_value", "last"), file_state=("file_state", "first")).reset_index()
+    raw["key"] = raw.state + "|" + raw.station
+    note(f"Groundwater files loaded: {len(P)} | states in data: {sorted(sm.state.unique())}")
     att = pd.concat(ATT, ignore_index=True); att["key"] = att.state + "|" + att.station
 
     # ------------- A2. GEOGRAPHIC UNIT: tehsil -> else block -> else district --------
