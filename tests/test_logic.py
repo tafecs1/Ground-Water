@@ -1,0 +1,105 @@
+"""Run: pytest -q   (offline; uses synthetic fixtures only)"""
+import os, sys, json, subprocess
+import numpy as np, pandas as pd
+import pytest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
+
+
+def test_fallback_selftest():
+    from gw.fallback import selftest
+    assert (selftest()["Result"] == "PASS").all()
+
+
+def test_rain_columns_from_user_file():
+    from gw.supporting import rain_map
+    m = rain_map(["state", "district", "date", "daily actual", "daily normal", "daily departure per", "daily category"])
+    assert (m["state"], m["district"], m["date"], m["actual"], m["normal"]) == ("state", "district", "date", "daily actual", "daily normal")
+    m2 = rain_map(["Date", "State_Name", "District_Name", "Actual", "Normal"])
+    assert m2["actual"] == "Actual" and m2["district"] == "District_Name"
+
+
+def test_reservoir_level_only_mapping():
+    from gw.supporting import res_map
+    m = res_map(["Date", "Reservoir Name", "State", "District", "Reservoir Level (m)", "FRL (m)"])
+    assert m["name"] == "Reservoir Name" and m["level"] == "Reservoir Level (m)" and m["frl"] == "FRL (m)" and m["storage"] is None
+    m = res_map(["date", "reservoir_name", "live_storage_bcm", "live_capacity_frl_bcm", "current_level_m"])
+    assert m["storage"] == "live_storage_bcm" and m["capacity"] == "live_capacity_frl_bcm" and m["level"] == "current_level_m"
+
+
+def test_value_never_well_depth():
+    from gw.core import detect
+    m = detect(["Station Code", "Depth of Well", "Total Depth", "Data Acquisition Time", "Water Level (m bgl)", "Latitude", "Longitude"])
+    assert m["value"] == "Water Level (m bgl)" and m["date"] == "Data Acquisition Time"
+
+
+def test_day_first_dates():
+    from gw.common import date_parser
+    s = pd.Series(["03-01-2025", "25-01-2025", "14-02-2025", "05-03-2025"])
+    d = date_parser(s)(s)
+    assert list(d.dt.month) == [1, 1, 2, 3]
+
+
+def test_quarterly_well_not_counted_missing():
+    from gw.registry import frequency_profile
+    cols = pd.date_range("2021-01-01", "2026-09-01", freq="MS")
+    q = pd.Series(np.where(cols.month.isin([1, 5, 8, 11]), 10.0, np.nan), index=cols)
+    f = frequency_profile(pd.DataFrame([q.values], index=["S|Q"], columns=cols), pd.Timestamp("2026-09-01")).loc["S|Q"]
+    assert f.reporting_frequency == "Seasonal / quarterly" and not f.due_in_latest_month and f.missing_expected_readings == 0
+
+
+def test_sheet_values_json_safe():
+    from gw.sheets import to_values
+    df = pd.DataFrame({"a": [np.int64(1), np.nan], "b": [np.inf, 2.5], "c": [pd.Timestamp("2026-09-01"), pd.NaT], "d": [True, False]})
+    json.dumps(to_values(df))
+
+
+class _WS:
+    def __init__(self, t, i): self.title, self.id, self.data = t, i, []
+    def clear(self): self.data = []
+    def resize(self, rows=None, cols=None): pass
+    def update(self, values=None, range_name=None, value_input_option=None): json.dumps(values); self.data += values
+
+
+class _SH:
+    def __init__(self): self.ws = {"Sheet1": _WS("Sheet1", 0)}
+    def worksheets(self): return list(self.ws.values())
+    def fetch_sheet_metadata(self, params=None): return {"sheets": [{"properties": {"sheetId": w.id, "title": t}, "conditionalFormats": [1, 2]} for t, w in self.ws.items()]}
+    def add_worksheet(self, title, rows, cols): self.ws[title] = _WS(title, len(self.ws)); return self.ws[title]
+    def batch_update(self, body): json.dumps(body)
+    def del_worksheet(self, w): self.ws.pop(w.title)
+
+
+class _GC:
+    def __init__(self): self.sh = _SH()
+    def open_by_key(self, k): return self.sh
+
+
+def test_book_flush_to_fake_sheet(tmp_path, monkeypatch):
+    from gw import config as C
+    monkeypatch.setattr(C, "OUT_DIR", str(tmp_path))
+    from gw.sheets import Book
+    gc = _GC(); b = Book(gc, "fake-id")
+    b.put("README", pd.DataFrame({"x": [1, 2]})); b.put("1_Status", pd.DataFrame({"rag": ["Red", "Green"], "v": [1.234, np.nan]}), colour=["rag"])
+    b.flush(); b.flush()   # second run rewrites, never duplicates
+    assert set(gc.sh.ws) == {"README", "1_Status"} and len(gc.sh.ws["1_Status"].data) == 3
+
+
+def test_end_to_end_offline(tmp_path):
+    subprocess.run([sys.executable, os.path.join(ROOT, "tests", "make_fixtures.py")], check=True)
+    fx = os.path.join(ROOT, "tests", "fixtures")
+    env = dict(os.environ, GW_OFFLINE="1", GW_LOCAL_ONLY="1", GW_TODAY="2026-11-30", GW_USE_SATELLITE="0",
+               GW_DATA_DIR=str(tmp_path / "raw"), GW_OUT_DIR=str(tmp_path / "out"), GW_FILES=f"Tamil Nadu={fx}/gw_tn.csv",
+               GW_RAIN_URL=f"{fx}/rain.csv", GW_RESERVOIR_URL=f"{fx}/reservoir_level.csv", GW_EXTRACTION_URL=f"{fx}/extraction.csv")
+    r = subprocess.run([sys.executable, "run.py"], cwd=ROOT, env=env, capture_output=True, text=True)
+    assert r.returncode == 0, r.stdout[-3000:] + r.stderr[-3000:]
+    out = tmp_path / "out"
+    reg = pd.read_csv(out / "station_registry.csv")
+    assert len(reg) == 120 and set(reg.class_code) <= {"A", "A2", "B", "C", "D", "E", "F"}
+    assert (reg.class_code == "E").sum() == 0                     # never inferred from missing data
+    calc = pd.read_csv(out / "tabs" / "24_Calc_Validation.csv")
+    assert (calc.Status.iloc[:5] == "PASS").all()
+    for f in ("D1_Tehsil_Latest", "6_Rain_District_Month", "7_Reservoir_Latest", "20_Ranked_Taluks", "19b_Actual_vs_Estimate_vs_Prediction"):
+        assert (out / "tabs" / f"{f}.csv").exists(), f
+    assert (out / "Groundwater_Workbook.xlsx").exists() and (out / "stations.geojson").exists()

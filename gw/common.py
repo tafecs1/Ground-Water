@@ -1,0 +1,134 @@
+"""Shared helpers: logging, source register, cached downloads, column mapping, date parsing, CKAN search."""
+import os, re, time, shutil, warnings, datetime as dt
+warnings.filterwarnings("ignore", message="Parsing dates in")
+warnings.filterwarnings("ignore", message="Could not infer format")
+import numpy as np, pandas as pd, requests
+from . import config as C
+
+LOG, SOURCES = [], []
+H = {"User-Agent": "Mozilla/5.0 (groundwater-intelligence research pipeline)"}
+TODAY = pd.Timestamp(C.TODAY)
+
+
+def note(m):
+    m = str(m); print(m, flush=True); LOG.append(f"{dt.datetime.now():%Y-%m-%d %H:%M:%S}  {m}")
+
+
+def register(dataset, url, status, path="", rows="", detail=""):
+    """Dataset source register (attribution + retrieval log). Never stores credentials."""
+    SOURCES.append(dict(dataset=dataset, source_url=str(url)[:300], retrieved_at=str(pd.Timestamp.now().round("s")), status=status,
+                        local_file=path, rows=rows, detail=str(detail)[:500]))
+
+
+def dl(urls, name, dataset=""):
+    """Download the first working url to DATA_DIR/name. Re-uses a cached copy younger than CACHE_DAYS.
+    A url may also be a local file path. HTML error pages are rejected. Raw files are never modified."""
+    os.makedirs(C.DATA_DIR, exist_ok=True)
+    path = os.path.join(C.DATA_DIR, name); ds = dataset or name
+    urls = [u for u in urls if u]
+    if os.path.exists(path) and os.path.getsize(path) > 0 and time.time() - os.path.getmtime(path) < C.CACHE_DAYS * 86400:
+        register(ds, urls[0] if urls else "cache", "CACHED (re-used)", path); return path
+    errs = []
+    for u in urls:
+        try:
+            if os.path.exists(u):
+                shutil.copyfile(u, path); register(ds, u, "LOCAL FILE", path); return path
+            if C.OFFLINE: raise RuntimeError("offline mode")
+            tmp = path + ".part"
+            with requests.get(u, stream=True, headers=H, timeout=C.HTTP_TIMEOUT) as r:
+                r.raise_for_status()
+                with open(tmp, "wb") as f:
+                    for ch in r.iter_content(1 << 20): f.write(ch)
+            with open(tmp, "rb") as f: head = f.read(600).lower()
+            if b"<html" in head or b"<!doctype" in head:
+                os.remove(tmp); raise RuntimeError("server returned an HTML page instead of CSV")
+            os.replace(tmp, path); register(ds, u, "DOWNLOADED", path); return path
+        except Exception as e:
+            errs.append(f"{u[:150]} -> {str(e)[:150]}"); print("download failed:", errs[-1], flush=True)
+    if os.path.exists(path) and os.path.getsize(path) > 0:
+        register(ds, urls[0] if urls else "", "STALE CACHE USED (download failed)", path, detail=" | ".join(errs))
+        note(f"{ds}: download failed, using older cached copy"); return path
+    register(ds, " ; ".join(urls), "FAILED", detail=" | ".join(errs))
+    raise RuntimeError("All download URLs failed: " + " | ".join(errs)[:400])
+
+
+def pick(cols, pats, excl=r"$^"):
+    for p in pats:
+        for c in cols:
+            if re.search(p, str(c), re.I) and not re.search(excl, str(c), re.I): return c
+
+
+nz = lambda s: re.sub(r"\b(district|dist|taluk|taluka|tehsil|block|mandal|firka)\b|[^a-z0-9]", "", str(s).lower())
+num = lambda s: pd.to_numeric(s, errors="coerce")
+nump = lambda s: pd.to_numeric(s.astype(str).str.replace("%", "", regex=False).str.replace(",", "", regex=False), errors="coerce")
+lbl = lambda t: t.strftime("%b %Y")
+
+
+def date_parser(sample):
+    """FIX: decide day-first vs month-first ONCE from a sample, then apply the same rule to every chunk
+    (per-chunk guessing can silently swap day and month)."""
+    s = pd.Series(sample).dropna().astype(str).head(50_000)
+
+    def rate(df):
+        try: return pd.to_datetime(s, errors="coerce", dayfirst=df).notna().mean()
+        except Exception: return 0.0
+    a, b = rate(False), rate(True)
+    dayfirst = b > a + 0.01
+    return lambda x: pd.to_datetime(x, errors="coerce", dayfirst=dayfirst)
+
+
+def validate_mapping(s, vmin, vmax, vname="", require_xy=True):
+    """Checks an auto-detected column mapping before use (from the Colab fallback cell, now also used for manual files)."""
+    iss = []; d = pd.to_datetime(s["date"], errors="coerce") if not np.issubdtype(s["date"].dtype, np.datetime64) else s["date"]
+    if d.notna().mean() < .9: iss.append(f"date parse rate {d.notna().mean():.0%} < 90%")
+    v = pd.to_numeric(s["value"], errors="coerce")
+    if v.notna().mean() < .9: iss.append(f"value numeric rate {v.notna().mean():.0%} < 90%")
+    if re.search(r"msl|elev|reduced|\brl\b|discharge|temp|batt|volt|cond", str(vname), re.I): iss.append(f"value column '{vname}' is not a depth-to-water field")
+    if v.notna().any():
+        if v.between(vmin, vmax).mean() < .8: iss.append(f"only {v.between(vmin, vmax).mean():.0%} of values within {vmin}-{vmax}")
+        if not (0 <= v.median() <= 100): iss.append(f"median value {v.median():.1f} implausible for depth (m bgl)")
+    if require_xy and "lat" in s and "lon" in s:
+        la, lo = pd.to_numeric(s["lat"], errors="coerce"), pd.to_numeric(s["lon"], errors="coerce")
+        if not (la.between(*C.INDIA_BOX["lat"]) & lo.between(*C.INDIA_BOX["lon"])).mean() >= .9: iss.append("lat/lon not within India for >=90% of rows (swapped or wrong column?)")
+    if s["station"].nunique() > .5 * len(s) and len(s) > 50: iss.append("station column looks like a row id (not repeated over time)")
+    if "type" in s and s["type"].notna().any() and not s["type"].astype(str).str.contains(r"level|depth", case=False).any(): iss.append("no 'level/depth' rows in data-type column")
+    return len(iss) == 0, iss
+
+
+def find(q, must):
+    """Search CKAN portals for CSV resources whose title/name matches every regex in `must`."""
+    out = []
+    if C.OFFLINE: return out
+    for b in C.CKAN:
+        try:
+            r = requests.get(f"{b}/api/3/action/package_search", params={"q": q, "rows": 100}, headers=H, timeout=60); r.raise_for_status()
+            for p in r.json()["result"]["results"]:
+                for x in p.get("resources", []):
+                    nm = f"{p['title']} {x.get('name', '')}".lower()
+                    if (x.get("format") or "").upper() == "CSV" and all(re.search(m, nm) for m in must): out.append((b, p["title"], x))
+        except Exception as e:
+            print("search skip", b, str(e)[:80], flush=True)
+    return out
+
+
+def fetch(q, must, urls, name, prefer=None):
+    """Explicit urls first; otherwise auto-discover on CKAN (prefer titles mentioning the run's states). Returns list of local paths."""
+    if urls:
+        out = []
+        for i, u in enumerate(urls):
+            try: out.append(dl([u], f"{name}_{i}.csv", name))
+            except Exception as e: note(f"{name}: {e}")
+        return out
+    c = find(q, must)
+    note(f"{name} candidates: {[(b.split('//')[1], t[:50], (x.get('last_modified') or '')[:10]) for b, t, x in c][:8]}")
+    if not c:
+        register(name, f"CKAN search '{q}'", "NOT FOUND", detail="no matching CSV resource" + (" (offline)" if C.OFFLINE else "")); return []
+    if prefer:
+        pc = [z for z in c if any(p.lower() in z[1].lower() for p in prefer)]
+        c = pc or c
+    b, t, x = max(c, key=lambda z: z[2].get("last_modified") or ""); note(f"{name} using: {t}")
+    return [dl([f"{b}/en/datastore/dump/{x['id']}?bom=True", x.get("url")], f"{name}.csv", f"{name}: {t}")]
+
+
+def read_head(path):
+    return pd.read_csv(path, nrows=0, encoding="utf-8-sig").columns.tolist()
