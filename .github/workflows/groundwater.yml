@@ -1,0 +1,83 @@
+name: Groundwater Intelligence
+
+on:
+  schedule:
+    - cron: "30 0 * * 1"          # every Monday 06:00 IST (00:30 UTC)
+  workflow_dispatch:
+    inputs:
+      states:
+        description: "States, comma separated (e.g. Tamil Nadu,Kerala) or ALL. Blank = repo variable GW_STATES"
+        required: false
+        default: ""
+      satellite:
+        description: "Run Earth Engine satellite module? 1 = yes, 0 = no"
+        required: false
+        default: "1"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: groundwater
+  cancel-in-progress: false
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 340
+    env:
+      GW_STATES: ${{ inputs.states || vars.GW_STATES || 'Tamil Nadu' }}
+      GW_USE_SATELLITE: ${{ inputs.satellite || vars.GW_USE_SATELLITE || '1' }}
+      GW_START_YEAR: ${{ vars.GW_START_YEAR }}
+      GW_EE_PROJECT: ${{ vars.GW_EE_PROJECT }}
+      GW_FILES: ${{ vars.GW_FILES }}
+      GW_COLMAP: ${{ vars.GW_COLMAP }}
+      GW_RAIN_URL: ${{ vars.GW_RAIN_URL }}
+      GW_RAIN_COLMAP: ${{ vars.GW_RAIN_COLMAP }}
+      GW_RESERVOIR_URL: ${{ vars.GW_RESERVOIR_URL }}
+      GW_RES_COLMAP: ${{ vars.GW_RES_COLMAP }}
+      GW_RES_RELEVANCE: ${{ vars.GW_RES_RELEVANCE }}
+      GW_EXTRACTION_URL: ${{ vars.GW_EXTRACTION_URL }}
+      GW_INDIAWRIS_URL: ${{ vars.GW_INDIAWRIS_URL }}
+      GW_SHEET_ID: ${{ secrets.GW_SHEET_ID }}
+      GCP_SA_KEY: ${{ secrets.GCP_SA_KEY }}
+      PYTHONUNBUFFERED: "1"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: Install packages
+        run: pip install -r requirements.txt
+
+      - name: Week id (for the download cache)
+        id: wk
+        run: |
+          echo "id=$(date -u +%G-%V)" >> "$GITHUB_OUTPUT"
+          echo "st=$(echo "$GW_STATES" | tr -c 'A-Za-z0-9' '_' | cut -c1-60)" >> "$GITHUB_OUTPUT"
+
+      - name: Restore raw-data cache
+        uses: actions/cache@v4
+        with:
+          path: data/raw
+          key: gw-raw-${{ steps.wk.outputs.st }}-${{ steps.wk.outputs.id }}
+          restore-keys: |
+            gw-raw-${{ steps.wk.outputs.st }}-
+
+      - name: Logic tests (stop if decision logic is broken)
+        run: python -m pytest -q tests/test_logic.py -k "not end_to_end"
+
+      - name: Run pipeline -> Google Sheet
+        run: python run.py
+
+      - name: Upload outputs (CSV, Excel, GeoJSON, charts, reports)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: groundwater-outputs-${{ github.run_number }}
+          path: out/
+          retention-days: 30
+          if-no-files-found: ignore
