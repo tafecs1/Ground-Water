@@ -37,7 +37,10 @@ HTTP_TIMEOUT = int(_env("GW_HTTP_TIMEOUT", 300))
 # ----------------------------------------- GOOGLE --------------------------------------------
 SHEET_ID = _env("GW_SHEET_ID", "")                    # FIX: one fixed spreadsheet (dashboard stays connected)
 EE_PROJECT = _env("GW_EE_PROJECT", "")                # blank = project_id inside the service-account key
-MAX_CELLS_PER_TAB = int(_env("GW_MAX_CELLS_PER_TAB", 1_500_000))   # Sheets limit is 10M cells per spreadsheet
+MAX_CELLS_PER_TAB = int(_env("GW_MAX_CELLS_PER_TAB", 2_500_000))
+SHEET_CELL_BUDGET = int(_env("GW_SHEET_CELL_BUDGET", 9_000_000))   # NEW: whole spreadsheet stays under Google's 10M-cell limit
+MAX_TEL_FILES = int(_env("GW_MAX_TEL_FILES", 8))                    # NEW: newest telemetry datasets only (they are large hourly files)
+MAX_RES_FILES = int(_env("GW_MAX_RES_FILES", 15))
 
 # ----------------------------------------- SOURCES -------------------------------------------
 NWDP = "https://nwdp.nwic.gov.in"

@@ -119,6 +119,16 @@ def test_book_flush_to_fake_sheet(tmp_path, monkeypatch):
     assert set(gc.sh.ws) == {"README", "1_Status"} and len(gc.sh.ws["1_Status"].data) == 3
 
 
+def test_sheet_cell_budget(tmp_path, monkeypatch):
+    from gw import config as C
+    monkeypatch.setattr(C, "OUT_DIR", str(tmp_path)); monkeypatch.setattr(C, "SHEET_CELL_BUDGET", 100)
+    from gw.sheets import Book
+    gc = _GC(); b = Book(gc, "x")
+    b.put("README", pd.DataFrame({"x": range(10)})); b.put("BIG", pd.DataFrame({"a": range(500), "b": range(500)}))
+    b.flush()
+    assert "README" in gc.sh.ws and "BIG" not in gc.sh.ws
+
+
 def test_end_to_end_offline(tmp_path):
     subprocess.run([sys.executable, os.path.join(ROOT, "tests", "make_fixtures.py")], check=True)
     fx = os.path.join(ROOT, "tests", "fixtures")

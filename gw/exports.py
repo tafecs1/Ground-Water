@@ -30,7 +30,8 @@ def dashboard_tabs(ctx, book):
     d1 = d1.merge(xy, on=["state", "district", "unit"], how="left")
     d1.insert(0, "geo_key", geo_key(d1)); d1["state_key"], d1["district_key"] = d1.state.map(nz), d1.district.map(nz)
     d1["run_date"] = str(TODAY.date())
-    d2 = ctx["tm"].copy(); d2.insert(0, "geo_key", geo_key(d2)); d2["month"] = d2.month.dt.strftime("%Y-%m-%d"); d2 = d2.rename(columns={"mon": "month_num"})
+    d2 = ctx["tm"].copy(); d2.insert(0, "geo_key", geo_key(d2)); d2["month"] = d2.month.dt.strftime("%Y-%m-%d")
+    d2 = d2[["geo_key", "state", "district", "unit", "month", "depth_med_m", "n_stations"]]   # compact: fits all-India in the Sheet
     d3 = reg[["key", "state", "district", "unit", "station_code", "station_name", "latitude", "longitude", "reporting_frequency", "class_code", "missing_data_class",
               "latest_actual_obs_date", "latest_actual_value_m_bgl", "data_completeness_pct", "activity_status", "needs_field_verification", "field_verification_reason"]].copy()
     d3.insert(0, "geo_key", geo_key(d3))

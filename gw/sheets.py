@@ -61,10 +61,18 @@ class Book:
         existing = {ws.title: ws for ws in self._retry(self.sh.worksheets, "list")}
         meta = self._retry(lambda: self.sh.fetch_sheet_metadata({"fields": "sheets(properties(sheetId,title),conditionalFormats)"}), "metadata")
         ncf = {s["properties"]["title"]: len(s.get("conditionalFormats", [])) for s in meta.get("sheets", [])}
-        total_cells = 0
+        total_cells = 0; skipped = []
         for i, name in enumerate(names):
             df, colour = self.tabs[name]
-            vals = to_values(df); ncol = max(len(vals[0]), 1)
+            ncol = max(df.shape[1], 1)
+            est = min(len(df) + 1, max(2, C.MAX_CELLS_PER_TAB // ncol)) * ncol
+            if total_cells + est > C.SHEET_CELL_BUDGET:   # NEW: lower-priority tabs go to CSV only
+                skipped.append(name)
+                if name in existing:
+                    self._retry(lambda: existing[name].clear(), f"clear {name}")
+                    self._retry(lambda: existing[name].update(values=[["Too large for the Google Sheet in this run: see the CSV in the run's artifact (out/tabs)"]], range_name="A1"), f"note {name}")
+                continue
+            vals = to_values(df)
             max_rows = max(2, C.MAX_CELLS_PER_TAB // ncol)
             if len(vals) > max_rows:
                 note(f"Tab '{name}' has {len(vals) - 1} rows x {ncol} cols: only the first {max_rows - 1} rows written to Sheets (full table in out/tabs)")
@@ -95,4 +103,5 @@ class Book:
         if "Sheet1" in existing and "Sheet1" not in self.tabs and len(existing) > 1:
             try: self.sh.del_worksheet(existing["Sheet1"])
             except Exception: pass
-        note(f"Google Sheet updated: {len(names)} tabs, ~{total_cells:,} cells (limit 10,000,000)")
+        if skipped: note(f"Sheet cell budget reached: {len(skipped)} tab(s) kept as CSV only (artifact out/tabs): {', '.join(skipped)}")
+        note(f"Google Sheet updated: {len(names) - len(skipped)} tabs, ~{total_cells:,} cells (limit 10,000,000)")

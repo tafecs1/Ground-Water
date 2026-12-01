@@ -177,7 +177,8 @@ def fetch(q, must, urls, name, prefer=None, strict=False, multi=False, exclude=N
     for z in c:   # newest resource per dataset title
         if z[1] not in best or (z[2].get("last_modified") or "") > (best[z[1]][2].get("last_modified") or ""): best[z[1]] = z
     pick_ = sorted(best.values(), key=lambda z: z[2].get("last_modified") or "", reverse=True)
-    pick_ = pick_ if multi else pick_[:1]
+    if multi and len(pick_) > C.MAX_RES_FILES: note(f"{name}: {len(pick_)} datasets, using newest {C.MAX_RES_FILES}")
+    pick_ = pick_[:C.MAX_RES_FILES] if multi else pick_[:1]
     out = []
     for i, (b, t, x) in enumerate(pick_):
         note(f"{name} using: {t}")

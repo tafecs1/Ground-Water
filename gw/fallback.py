@@ -209,7 +209,9 @@ def run(ctx, book):
             if re.search(r"pressure|temperature|rain|humid|wind|radiation|evapor|discharge|velocity|battery|sediment|quality", tl) or "level" not in tl: continue
             if nwdp_host and C.STATES != ["ALL"] and not any(s.lower() in t.lower() for s in C.STATES): continue
             if (b, t) not in best or (x.get("last_modified") or "") > (best[(b, t)][2].get("last_modified") or ""): best[(b, t)] = (b, t, x)
-        return list(best.values())
+        out = sorted(best.values(), key=lambda z: z[2].get("last_modified") or "", reverse=True)
+        if len(out) > C.MAX_TEL_FILES: note(f"Telemetry: {len(out)} datasets found, using newest {C.MAX_TEL_FILES} (GW_MAX_TEL_FILES)")
+        return out[:C.MAX_TEL_FILES]
 
     def run_tier(tier, name, loader):
         try: return loader()
