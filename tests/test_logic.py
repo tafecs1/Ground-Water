@@ -168,6 +168,29 @@ def test_national_file_state_filter_and_prefix(tmp_path, monkeypatch):
     assert set(o.state) == {"Tamil Nadu"} and o.station.str.startswith("CGWB-").all() and len(r) == 30
 
 
+def test_ambiguous_day_first_and_snapshot_validation():
+    from gw.common import date_parser, validate_mapping
+    s = pd.Series(["01/08/2026", "01/05/2026", "01/11/2025"]); d = date_parser(s)(s)
+    assert list(d.dt.month) == [8, 5, 11]
+    snap = pd.DataFrame({"date": ["2026-05-01"] * 300, "station": [f"W{i}" for i in range(300)], "value": [""] * 30 + ["5.2"] * 270,
+                         "lat": [np.nan] * 300, "lon": [np.nan] * 300})
+    ok, iss = validate_mapping(snap, 0, 300, "Groundwater Level Quarterly Manual (meter)")
+    assert ok, iss
+
+
+def test_two_states_each_with_own_latest_month(tmp_path):
+    subprocess.run([sys.executable, os.path.join(ROOT, "tests", "make_fixtures.py")], check=True)
+    fx = os.path.join(ROOT, "tests", "fixtures")
+    env = dict(os.environ, GW_OFFLINE="1", GW_LOCAL_ONLY="1", GW_TODAY="2026-11-30", GW_USE_SATELLITE="0", GW_STATES="ALL",
+               GW_DATA_DIR=str(tmp_path / "raw"), GW_OUT_DIR=str(tmp_path / "out"), GW_FILES=f"Tamil Nadu={fx}/gw_tn.csv;Kerala={fx}/gw_kl.csv",
+               GW_RAIN_URL=f"{fx}/rain.csv", GW_RESERVOIR_URL=f"{fx}/reservoir_level.csv", GW_EXTRACTION_URL=f"{fx}/extraction.csv")
+    r = subprocess.run([sys.executable, "run.py"], cwd=ROOT, env=env, capture_output=True, text=True)
+    assert r.returncode == 0, r.stdout[-3000:] + r.stderr[-3000:]
+    d1 = pd.read_csv(tmp_path / "out" / "tabs" / "D1_Tehsil_Latest.csv")
+    assert d1.groupby("state").latest_month.first().to_dict() == {"Kerala": "Aug 2026", "Tamil Nadu": "Sep 2026"}
+    assert d1.risk_next_3m.notna().all()
+
+
 def test_end_to_end_offline(tmp_path):
     subprocess.run([sys.executable, os.path.join(ROOT, "tests", "make_fixtures.py")], check=True)
     fx = os.path.join(ROOT, "tests", "fixtures")

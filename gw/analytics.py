@@ -8,7 +8,7 @@ from scipy.sparse import coo_matrix
 from scipy.sparse.csgraph import connected_components
 from sklearn.neighbors import BallTree
 from . import config as C
-from .common import note, num, nz, lbl, date_parser, read_head, TODAY
+from .common import note, num, nz, lbl, pick, date_parser, read_head, enc_of, TODAY
 
 KEYS = ["state", "district", "unit"]; BAND = C.YOY_BAND_M
 lin = lambda x, lo, hi: np.clip((x - lo) / (hi - lo), 0, 1) * 100
@@ -25,13 +25,23 @@ def run(ctx, book):
     # ===================================== A. DATA-QUALITY AUDIT =====================================
     def raw_rows():
         parts = []
-        for s_, p, keep_, pre_ in ctx["gw_paths"]:
+        rs = ctx.get("run_state")
+        for s_, p, keep_, pre_, sts_ in ctx["gw_paths"]:
+            if rs and rs not in sts_: continue                       # per-state run: only files holding this state
+            if rs: keep_ = {nz(rs)}
             cols = read_head(p); m = detect(cols)
             ks = [k for k in ("date", "station", "value", "state", "district", "tehsil", "block", "lat", "lon") if m.get(k)]; rn = {m[k]: k for k in ks}
-            extra = [c for c in cols if re.search(r"estimat|remark|flag|quality|\bqc\b|source|status|method|type|agency", c, re.I) and c not in rn]
-            d = pd.read_csv(p, usecols=list(rn) + extra, encoding="utf-8-sig", low_memory=False).rename(columns=rn); d["file_state"] = s_
+            synth = None if m.get("station") else pick(cols, [r"site.?name", r"^village", r"grampanchayat", r"location"])
+            extra = [c for c in cols if re.search(r"estimat|remark|flag|quality|\bqc\b|source|status|method|type|agency", c, re.I) and c not in rn and c != synth]
+            d = pd.read_csv(p, usecols=list(rn) + extra + ([synth] if synth else []), encoding=enc_of(p), low_memory=False).rename(columns=rn); d["file_state"] = s_
+            if "station" not in d:   # same well-ID rule as the main load for files without an ID column
+                nm = d[synth].astype(str).str.strip().str.upper().str.replace(r"\s+", "_", regex=True) if synth else ""
+                d["station"] = "XY" + num(d["lat"]).round(4).astype(str) + "_" + num(d["lon"]).round(4).astype(str) + ("_" + nm if synth else "")
+                d = d[~d.station.str.startswith("XYnan")]
             d["station"] = pre_ + d["station"].astype(str).str.strip()
-            if keep_ and "state" in d: d = d[d["state"].fillna("").astype(str).str.strip().str.title().map(nz).isin(keep_)]
+            d["state"] = d["state"].fillna("").astype(str).str.strip().str.title() if "state" in d else ""
+            d["state"] = d["state"].where(d["state"] != "", (s_ or "Unknown").title())
+            if keep_: d = d[d["state"].map(nz).isin(keep_)]
             d["date_p"] = date_parser(d["date"].head(200_000))(d["date"]); parts.append(d)
         return pd.concat(parts, ignore_index=True) if parts else pd.DataFrame()
 
@@ -128,10 +138,10 @@ def run(ctx, book):
                     "PASS" if len(both) and (d_ <= 1e-6).all() and (cmp_._merge == "both").all() else "REVIEW"])
         cur, prv = pv.get(L), pv.get(L - pd.DateOffset(years=1))
         pr = pd.DataFrame({"c": cur, "p": prv}).dropna().join(umap).assign(ch=lambda x: x.c - x.p).groupby(KEYS).ch.agg(["median", "count"])
-        mine = yoy[yoy.month == lbl(L)].set_index(KEYS)[["change_m", "n_pairs"]]; j = mine.join(pr, how="outer")
+        mine = yoy[yoy.month == lbl(L)].set_index(KEYS)[["change_m", "n_pairs"]]; mine = mine[~mine.index.duplicated()]; j = mine.join(pr, how="outer")
         dd = (j.change_m - j["median"]).abs(); out.append(["Paired YoY at latest month", int(dd.notna().sum()), float(dd.max()) if dd.notna().any() else np.nan, int((dd > 1e-6).sum()), int(j.change_m.isna().sum() + j["median"].isna().sum()),
                                                             "PASS" if dd.notna().any() and (dd.dropna() <= 1e-6).all() and (j.n_pairs == j["count"]).all() else "REVIEW"])
-        rg = np.select([pr["median"] < -BAND, pr["median"] > BAND], ["Green", "Red"], "Amber"); rr = pd.Series(rg, index=pr.index).to_frame("rag").join(st.set_index(KEYS).rag_yoy, how="inner")
+        rg = np.select([pr["median"] < -BAND, pr["median"] > BAND], ["Green", "Red"], "Amber"); sk_ = st.set_index(KEYS).rag_yoy; rr = pd.Series(rg, index=pr.index).to_frame("rag").join(sk_[~sk_.index.duplicated()], how="inner")
         out.append(["YoY RAG classification", len(rr), np.nan, int((rr.rag != rr.rag_yoy).sum()), 0, "PASS" if (rr.rag == rr.rag_yoy).all() else "REVIEW"])
         bad, nchk, mx = 0, 0, 0.0
         for y in range(START_YEAR, L.year + 1):
@@ -139,11 +149,12 @@ def run(ctx, book):
             if not cs: continue
             b = pv[cs]; ok = b.notna().sum(axis=1) >= max(1, int(np.ceil(cm * MIN_MONTH_FRAC)))
             r_ = b.mean(axis=1).where(ok).dropna().to_frame("m").join(umap).groupby(KEYS).m.median(); col = f"YTD_{y}_mean_m"
-            if col in ytd: jj = ytd.set_index(KEYS)[col].to_frame("mine").join(r_, how="inner").dropna(); dj = (jj.mine - jj.m).abs(); nchk += len(jj); bad += int((dj > 1e-6).sum()); mx = max(mx, float(dj.max()) if len(dj) else 0)
+            if col in ytd: yy_ = ytd.set_index(KEYS)[col]; jj = yy_[~yy_.index.duplicated()].to_frame("mine").join(r_, how="inner").dropna(); dj = (jj.mine - jj.m).abs(); nchk += len(jj); bad += int((dj > 1e-6).sum()); mx = max(mx, float(dj.max()) if len(dj) else 0)
         out.append(["YTD mean (each year, same window)", nchk, mx, bad, 0, "PASS" if nchk and bad == 0 else ("n/a (January)" if not cm else "REVIEW")])
         ref2 = ref.assign(moy=ref.month.dt.month); ref2["anom"] = ref2.ref - ref2.groupby(KEYS + ["moy"]).ref.transform("mean")
         sl = {k: (stats.linregress(g.month.dt.year + (g.month.dt.month - 1) / 12, g.anom).slope if len(g) >= 24 else np.nan) for k, g in ref2.groupby(KEYS)}
         tr_ = trend.reset_index().drop(columns="unit_level").set_index(KEYS).iloc[:, 0] if len(trend) else pd.Series(dtype=float)
+        tr_ = tr_[~tr_.index.duplicated()]
         jt = pd.DataFrame({"mine": tr_, "ref": pd.Series(sl, dtype=float)}).dropna(); dt_ = (jt.mine - jt.ref).abs()
         out.append(["Unit-median OLS trend (original method)", len(jt), float(dt_.max()) if len(dt_) else np.nan, int((dt_ > 1e-6).sum()), 0, "PASS" if len(jt) and (dt_ <= 1e-6).all() else "REVIEW"])
         un = (pv.get(L).dropna().to_frame("c").join(umap).groupby(KEYS).c.median() - pv.get(L - pd.DateOffset(years=1)).dropna().to_frame("p").join(umap).groupby(KEYS).p.median()).rename("unpaired")
@@ -224,6 +235,8 @@ def run(ctx, book):
     st_k = st.drop(columns=["unit_level"], errors="ignore").set_index(KEYS)
     yL = yoy[yoy.month == lbl(L)].set_index(KEYS)[["change_m", "n_pairs"]]
     mL = mom[mom.month == lbl(L)].set_index(KEYS)[["change_m"]].rename(columns={"change_m": "mom_m"})
+    dd_ = lambda x: x[~x.index.duplicated()]          # same unit name at tehsil and block level: keep one row
+    st_k, yL, mL = dd_(st_k), dd_(yL), dd_(mL)
     hist_months = tm.groupby(KEYS).month.nunique().rename("months_with_data")
     T0 = base.join(st_k[["latest_depth_m", "n_stations", "trend_m_per_yr", "level_class", "trend_class", "indicator"]]).join(yL.rename(columns={"change_m": "yoy_m"})).join(mL).join(hist_months)
     T0["coverage_hist"] = (T0.months_with_data / months_avail).round(2)

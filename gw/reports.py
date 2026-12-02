@@ -10,8 +10,8 @@ from . import config as C
 
 def _load(out_dir=None):
     d = out_dir or C.OUT_DIR; t = os.path.join(d, "tabs")
-    rd = lambda n: pd.read_csv(os.path.join(t, f"{n}.csv")) if os.path.exists(os.path.join(t, f"{n}.csv")) else None
-    return dict(d1=rd("D1_Tehsil_Latest"), d2=rd("D2_Tehsil_Month"), reg=pd.read_csv(os.path.join(d, "station_registry.csv"), dtype={"station_code": str}),
+    rd = lambda n: pd.read_csv(os.path.join(t, f"{n}.csv"), low_memory=False) if os.path.exists(os.path.join(t, f"{n}.csv")) else None
+    return dict(d1=rd("D1_Tehsil_Latest"), d2=rd("D2_Tehsil_Month"), reg=pd.read_csv(os.path.join(d, "station_registry.csv"), dtype={"station_code": str}, low_memory=False),
                 fc=rd("14_Forecast_1_3m"), bt=rd("29_BackTest_Summary"), rain=rd("6_Rain_District_Month"), st_trend=rd("13_Station_Trends"))
 
 

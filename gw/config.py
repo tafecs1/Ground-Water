@@ -41,6 +41,8 @@ MAX_CELLS_PER_TAB = int(_env("GW_MAX_CELLS_PER_TAB", 2_500_000))
 SHEET_CELL_BUDGET = int(_env("GW_SHEET_CELL_BUDGET", 9_000_000))   # NEW: whole spreadsheet stays under Google's 10M-cell limit
 MAX_TEL_FILES = int(_env("GW_MAX_TEL_FILES", 8))                    # NEW: newest telemetry datasets only (they are large hourly files)
 MAX_RES_FILES = int(_env("GW_MAX_RES_FILES", 15))
+MAX_TEL_FILES_PER_STATE = int(_env("GW_MAX_TEL_FILES_PER_STATE", 2))   # all-India runs: telemetry files per state
+PER_STATE = _bool("GW_PER_STATE", True)                                   # all-India: each state gets its own latest month
 
 # ----------------------------------------- SOURCES -------------------------------------------
 NWDP = "https://nwdp.nwic.gov.in"

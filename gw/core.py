@@ -3,7 +3,7 @@ import calendar
 import numpy as np, pandas as pd, requests
 from . import config as C
 from .common import (note, register, dl, pick, nz, num, lbl, date_parser, validate_mapping, read_head, H, TODAY,
-                     ckan_search_all, gw_kind, title_states, is_national, resource_years, resource_matches_state, STATE_ALIASES)
+                     ckan_search_all, enc_of, gw_kind, title_states, is_national, resource_years, resource_matches_state, STATE_ALIASES)
 from .trends import station_trends, unit_trends
 
 GEO = ["state", "district", "tehsil", "block"]
@@ -64,7 +64,7 @@ def detect(cols):
                        r"well.?depth|depth.?of.?well|total.?depth|bore|casing|lat|lon|unit|type|aquifer|code|flag|remark"),
          "state": pick(cols, [r"^state"], r"code"), "district": pick(cols, [r"^district"], r"code"),
          "tehsil": pick(cols, [r"tehsil", r"taluk", r"mandal", r"sub.?dist"], r"code"),
-         "block": pick(cols, [r"block"], r"code"), "lat": pick(cols, [r"^lat"], r"long"), "lon": pick(cols, [r"^lon", r"^lng"])}
+         "block": pick(cols, [r"block"], r"code"), "lat": pick(cols, [r"^lat"], r"long"), "lon": pick(cols, [r"^lon", r"^lng", r"^lo?g?itude"])}   # 'Logitude' (Kerala)
     m.update(C.COLMAP); return m
 
 
@@ -72,22 +72,31 @@ def load(path, st, keep=None, prefix=""):
     """Returns monthly station means (>= START_YEAR) + full-history station statistics + station attributes."""
     cols = read_head(path); m = detect(cols)
     mapped = {k: v for k, v in m.items() if v}; note(f"{st} columns: {cols}\n  mapped: {mapped}")
-    miss = [k for k in ("date", "station", "value") if not m.get(k)]
+    synth = None
+    if not m.get("station") and m.get("lat") and m.get("lon"):   # NEW: files without a well ID (Rajasthan monthly, West Bengal)
+        synth = pick(cols, [r"site.?name", r"^village", r"grampanchayat", r"location"]); note(f"{st}: no well-ID column -> ID built from coordinates" + (f" + '{synth}'" if synth else ""))
+    miss = [k for k in ("date", "value") if not m.get(k)] + ([] if (m.get("station") or (m.get("lat") and m.get("lon"))) else ["station"])
     if miss: raise ValueError(f"cannot map {miss}; set GW_COLMAP. Columns: {cols}")
     attrs = {k: pick(cols, p, e) for k, (p, e) in ATTR.items()}
+    if synth: attrs.setdefault("station_name", synth)
     attrs = {k: v for k, v in attrs.items() if v and v not in mapped.values()}
     ks = [k for k in ("date", "station", "value") + tuple(GEO) + ("lat", "lon") if m.get(k)]
     rn = {m[k]: k for k in ks}; rn.update({v: k for k, v in attrs.items()}); use = list(rn)
-    smp = pd.read_csv(path, usecols=use, nrows=200_000, encoding="utf-8-sig", low_memory=False).rename(columns=rn)
+
+    def mk_station(df):
+        if "station" in df: return df
+        nm = df["station_name"].astype(str).str.strip().str.upper().str.replace(r"\s+", "_", regex=True) if "station_name" in df else ""
+        return df.assign(station="XY" + pd.to_numeric(df["lat"], errors="coerce").round(4).astype(str) + "_" + pd.to_numeric(df["lon"], errors="coerce").round(4).astype(str) + ("_" + nm if synth else ""))
+    smp = mk_station(pd.read_csv(path, usecols=use, nrows=200_000, encoding=enc_of(path), low_memory=False).rename(columns=rn))
     to_date = date_parser(smp["date"])
     if C.VALIDATE_MAPPING:
         ok, iss = validate_mapping(smp.assign(date=to_date(smp["date"])), C.MIN_VAL, C.MAX_VAL, m["value"], require_xy="lat" in smp)
         if not ok: raise ValueError("column validation failed: " + "; ".join(iss) + " -> fix with GW_COLMAP")
     parts, raw, last, at = [], [], [], []
     now = pd.Timestamp.now()
-    for ch in pd.read_csv(path, usecols=use, chunksize=500_000, encoding="utf-8-sig", low_memory=False):
-        ch = ch.rename(columns=rn)
-        ch["station"] = ch["station"].astype(str).str.strip(); ch = ch[~ch.station.isin(["", "nan", "None"])].copy()
+    for ch in pd.read_csv(path, usecols=use, chunksize=500_000, encoding=enc_of(path), low_memory=False):
+        ch = mk_station(ch.rename(columns=rn))
+        ch["station"] = ch["station"].astype(str).str.strip(); ch = ch[~ch.station.isin(["", "nan", "None"]) & ~ch.station.str.startswith("XYnan")].copy()
         if prefix: ch["station"] = prefix + ch["station"]              # NEW: CGWB codes kept apart from state-department codes
         ch["date"] = to_date(ch["date"]); vraw = ch["value"]; ch["value"] = pd.to_numeric(vraw, errors="coerce")
         for c in GEO: ch[c] = ch[c].fillna("").astype(str).str.strip().str.title() if c in ch else ""
@@ -128,7 +137,7 @@ def date_range_of(path):
     cols = read_head(path); m = detect(cols)
     if not m.get("date"): return pd.NaT, pd.NaT, 0
     mn, mx, n, parse = pd.NaT, pd.NaT, 0, None
-    for ch in pd.read_csv(path, usecols=[m["date"]], chunksize=1_000_000, encoding="utf-8-sig", low_memory=False):
+    for ch in pd.read_csv(path, usecols=[m["date"]], chunksize=1_000_000, encoding=enc_of(path), low_memory=False):
         if parse is None: parse = date_parser(ch[m["date"]])
         d = parse(ch[m["date"]]); d = d[d <= pd.Timestamp.now()]; n += len(ch)
         if d.notna().any(): mn = d.min() if pd.isna(mn) else min(mn, d.min()); mx = d.max() if pd.isna(mx) else max(mx, d.max())
@@ -154,6 +163,11 @@ def newest_source(s_, urls):
 
 # ------------------------------------ RUN ------------------------------------
 def run(ctx):
+    load_all(ctx); return build(ctx)
+
+
+def load_all(ctx):
+    """Downloads + loads every selected file ONCE (all states)."""
     SRC = sources()
     keep = None if C.STATES == ["ALL"] else {nz(STATE_ALIASES.get(s.lower(), s)) for s in C.STATES}
     P, RAW, ATT, PATHS = [], [], [], []
@@ -163,7 +177,7 @@ def run(ctx):
             p_ = dl([u for u in it["urls"] if u], f"gw_{i:03d}_{nz(lab)[:40]}.csv", f"Groundwater manual - {lab}")
             pre = "CGWB-" if it.get("national") else ""
             o, r, a = load(p_, s_, keep=keep if it.get("national") else None, prefix=pre)
-            P.append(o); RAW.append(r); ATT.append(a); PATHS.append((s_ or "Unknown", p_, keep if it.get("national") else None, pre))
+            P.append(o); RAW.append(r); ATT.append(a); PATHS.append((s_ or "Unknown", p_, keep if it.get("national") else None, pre, set(r.state.unique())))
         except Exception as e:
             note(f"GW file SKIPPED {lab}: {str(e)[:300]}"); register(f"Groundwater manual - {lab}", it["urls"][0], "SKIPPED", detail=e)
     if not P: raise RuntimeError("No groundwater file loaded (see source register / log)")
@@ -178,6 +192,13 @@ def run(ctx):
     raw["key"] = raw.state + "|" + raw.station
     note(f"Groundwater files loaded: {len(P)} | states in data: {sorted(sm.state.unique())}")
     att = pd.concat(ATT, ignore_index=True); att["key"] = att.state + "|" + att.station
+    ctx.update(sm=sm, raw=raw, att=att, SRC=SRC, gw_paths=PATHS)
+    return ctx
+
+
+def build(ctx):
+    """Tables for the stations in ctx (one state, or everything)."""
+    sm, raw, att, SRC, PATHS = ctx["sm"], ctx["raw"], ctx["att"], ctx["SRC"], ctx["gw_paths"]
 
     # ------------- A2. GEOGRAPHIC UNIT: tehsil -> else block -> else district --------
     meta0 = sm.drop_duplicates("station").set_index("station")[GEO].copy()
@@ -283,6 +304,6 @@ def run(ctx):
     sta["last_depth_m"] = spm.ffill(axis=1).iloc[:, -1]
     sta = sta.rename_axis("station").reset_index()
 
-    ctx.update(sm=sm, raw=raw, att=att, meta0=meta0, meta=meta, spm=spm, spm_all=spm_all, L=L, tm=tm, w=w, mom=mom, yoy=yoy, ytd=ytd, cm=cm,
-               trend=trend, st=st, sta=sta, stt=stt, SRC=SRC, gw_paths=PATHS, K=K, GEO=GEO, detect=detect)
+    ctx.update(meta0=meta0, meta=meta, spm=spm, spm_all=spm_all, L=L, tm=tm, w=w, mom=mom, yoy=yoy, ytd=ytd, cm=cm,
+               trend=trend, st=st, sta=sta, stt=stt, K=K, GEO=GEO, detect=detect)
     return ctx

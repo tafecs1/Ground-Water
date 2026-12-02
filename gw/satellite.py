@@ -51,7 +51,7 @@ def run(ctx, book):
         out = img.reduceRegions(collection=fc, reducer=ee.Reducer.mean(), scale=scale, tileScale=4).getInfo()["features"]
         return pd.DataFrame([f["properties"] for f in out])
 
-    CK = os.path.join(C.DATA_DIR, f"sat_partial_{anchor}.pkl")
+    CK = os.path.join(C.DATA_DIR, f"sat_partial_{anchor}_{''.join(ch for ch in str(ctx.get('run_state', 'all')) if ch.isalnum())}.pkl")
     done = pd.read_pickle(CK) if os.path.exists(CK) else pd.DataFrame(columns=["key"])
     sparts = [done] if len(done) else []; todo = sc[~sc.key.isin(done.key)]
     for i in range(0, len(todo), C.BATCH):

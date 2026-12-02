@@ -6,7 +6,7 @@ from scipy import stats
 from sklearn.neighbors import BallTree
 from . import config as C
 from .common import (note, register, dl, pick, num, lbl, nz, find, read_head, validate_mapping, date_parser, TODAY,
-                     ckan_search_all, gw_kind, title_states, is_national, resource_years, resource_matches_state, STATE_ALIASES)
+                     ckan_search_all, enc_of, gw_kind, title_states, is_national, resource_years, resource_matches_state, STATE_ALIASES)
 
 KEYS = ["state", "district", "unit"]
 BAND = C.YOY_BAND_M
@@ -163,18 +163,22 @@ def run(ctx, book):
         geo = [k for k in ("g_state", "g_dist", "g_teh") if m[k]]
         if miss: slog(tier, label, resource, url, 0, None, "REJECTED", f"cannot map columns {miss}; file has {cols[:25]}"); return None
         use = {v for v in m.values() if v}; rn = {v: k for k, v in m.items() if v}
-        rd = lambda **kw: pd.read_csv(path, usecols=lambda c: c.lower().strip() in use, encoding="utf-8-sig", low_memory=False, **kw)
+        rd = lambda **kw: pd.read_csv(path, usecols=lambda c: c.lower().strip() in use, encoding=enc_of(path), low_memory=False, **kw)
         smp = rd(nrows=200_000); smp.columns = [c.lower().strip() for c in smp.columns]
-        ok, iss = validate_mapping(smp.rename(columns=rn), C.MIN_VAL, C.MAX_VAL, m["value"])
+        tparse = date_parser(smp[m["date"]])
+        sv = smp.rename(columns=rn); sv["date"] = tparse(sv["date"]); vv = num(sv["value"])
+        flip = bool(vv.notna().any() and vv.median() < 0 and (vv <= 0).mean() > .8)   # FIX: some recorders report depth as a negative number
+        if flip: sv["value"] = -vv; note(f"{label}: values are negative depths (below ground) -> sign reversed to m bgl")
+        ok, iss = validate_mapping(sv, C.MIN_VAL, C.MAX_VAL, m["value"])
         if not ok: slog(tier, label, resource, url, 0, None, "REJECTED", "column validation failed: " + "; ".join(iss)); return None
-        parts = []; nrows = 0; tparse = date_parser(smp[m["date"]])
+        parts = []; nrows = 0
         gagg = {k: (k, "first") for k in geo}
         for ch in rd(chunksize=1_000_000):
             ch.columns = [c.lower().strip() for c in ch.columns]; ch = ch.rename(columns=rn)
             ch["date"] = tparse(ch["date"]); ch = ch[ch.date >= TODAY - pd.Timedelta(days=430)]
             if "type" in ch:
                 t = ch.type.astype(str); ch = ch[t.str.contains(r"level|depth", case=False) & ~t.str.contains("discharge", case=False)]
-            ch["value"], ch["lat"], ch["lon"] = num(ch.value), num(ch.lat), num(ch.lon)
+            ch["value"], ch["lat"], ch["lon"] = (-num(ch.value) if flip else num(ch.value)), num(ch.lat), num(ch.lon)
             ch = ch[ch.value.between(C.MIN_VAL, C.MAX_VAL)]
             if ch.empty: continue
             nrows += len(ch); ch["station"], ch["date"] = ch.station.astype(str), ch.date.dt.normalize()
@@ -239,8 +243,9 @@ def run(ctx, book):
                 if yr and yr[1] < TODAY.year - 1: continue          # telemetry is only used for the last ~14 months
                 if nat and want and not resource_matches_state(nm, want): continue
                 out.append((C.NWDP, t, x))
-        out = sorted(out, key=lambda z: (not any(w in z[1].lower() for w in (want or [])), -(resource_years(z[2].get("name", "")) or (0, 0))[1],
-                                         z[2].get("last_modified") or ""))
+        res_rank = lambda t: 0 if "monthly" in t.lower() else 1 if "daily" in t.lower() else 2 if "six" in t.lower() else 3   # smaller files first
+        out = sorted(out, key=lambda z: (not any(w in z[1].lower() for w in (want or [])), res_rank(z[1]),
+                                         -(resource_years(z[2].get("name", "")) or (0, 0))[1]))
         note(f"Telemetry groundwater-level files found: {len(out)}; using up to {C.MAX_TEL_FILES}: {[t[:60] for _, t, _ in out[:C.MAX_TEL_FILES]]}")
         return out[:C.MAX_TEL_FILES]
 

@@ -58,10 +58,11 @@ def dl(urls, name, dataset=""):
 def pick(cols, pats, excl=r"$^"):
     for p in pats:
         for c in cols:
-            if re.search(p, str(c), re.I) and not re.search(excl, str(c), re.I): return c
+            cc = re.sub(r"\s+", " ", str(c)).strip()      # FIX: 'Ground Water \nLevel', trailing spaces
+            if re.search(p, cc, re.I) and not re.search(excl, cc, re.I): return c
 
 
-nz = lambda s: re.sub(r"\b(district|dist|taluk|taluka|tehsil|block|mandal|firka)\b|[^a-z0-9]", "", str(s).lower())
+nz = lambda s: re.sub(r"\b(district|dist|taluk|taluka|tehsil|block|mandal|firka|and)\b|[^a-z0-9]", "", str(s).lower().replace("&", " and "))
 num = lambda s: pd.to_numeric(s, errors="coerce")
 nump = lambda s: pd.to_numeric(s.astype(str).str.replace("%", "", regex=False).str.replace(",", "", regex=False), errors="coerce")
 lbl = lambda t: t.strftime("%b %Y")
@@ -77,6 +78,10 @@ def date_parser(sample):
         except Exception: return 0.0
     a, b = rate(False), rate(True)
     dayfirst = b > a + 0.01
+    mm = s.str.extract(r"^\s*(\d{1,2})[/\-.](\d{1,2})[/\-.](\d{2,4})")
+    if mm[0].notna().mean() > .5:   # FIX: 01/08/2026 is ambiguous; Indian files are day-first unless a 2nd field > 12 proves otherwise
+        f1, f2 = pd.to_numeric(mm[0]).max(), pd.to_numeric(mm[1]).max()
+        dayfirst = not (f2 > 12 and f1 <= 12)
 
     def parse(x):
         x = pd.Series(x)
@@ -92,16 +97,22 @@ def validate_mapping(s, vmin, vmax, vname="", require_xy=True):
     """Checks an auto-detected column mapping before use (from the Colab fallback cell, now also used for manual files)."""
     iss = []; d = pd.to_datetime(s["date"], errors="coerce") if not np.issubdtype(s["date"].dtype, np.datetime64) else s["date"]
     if d.notna().mean() < .9: iss.append(f"date parse rate {d.notna().mean():.0%} < 90%")
-    v = pd.to_numeric(s["value"], errors="coerce")
-    if v.notna().mean() < .9: iss.append(f"value numeric rate {v.notna().mean():.0%} < 90%")
+    raw_v = s["value"]; nb = raw_v.notna() & raw_v.astype(str).str.strip().ne("")
+    v = pd.to_numeric(raw_v, errors="coerce")
+    if nb.sum() == 0: iss.append("value column is empty")
+    elif v[nb].notna().mean() < .9: iss.append(f"value numeric rate {v[nb].notna().mean():.0%} < 90% (of non-blank cells)")
     if re.search(r"msl|elev|reduced|\brl\b|discharge|temp|batt|volt|cond", str(vname), re.I): iss.append(f"value column '{vname}' is not a depth-to-water field")
     if v.notna().any():
         if v.between(vmin, vmax).mean() < .8: iss.append(f"only {v.between(vmin, vmax).mean():.0%} of values within {vmin}-{vmax}")
         if not (0 <= v.median() <= 100): iss.append(f"median value {v.median():.1f} implausible for depth (m bgl)")
     if require_xy and "lat" in s and "lon" in s:
         la, lo = pd.to_numeric(s["lat"], errors="coerce"), pd.to_numeric(s["lon"], errors="coerce")
-        if not (la.between(*C.INDIA_BOX["lat"]) & lo.between(*C.INDIA_BOX["lon"])).mean() >= .9: iss.append("lat/lon not within India for >=90% of rows (swapped or wrong column?)")
-    if s["station"].nunique() > .5 * len(s) and len(s) > 50: iss.append("station column looks like a row id (not repeated over time)")
+        has = la.notna() & lo.notna()                      # FIX: judge only rows that carry coordinates
+        if has.sum() >= 20 and (la[has].between(*C.INDIA_BOX["lat"]) & lo[has].between(*C.INDIA_BOX["lon"])).mean() < .9:
+            iss.append("lat/lon not within India for >=90% of rows that have coordinates (swapped or wrong column?)")
+    nd = pd.to_datetime(s["date"], errors="coerce").dt.normalize().nunique() if not np.issubdtype(s["date"].dtype, np.datetime64) else s["date"].dt.normalize().nunique()
+    if s["station"].nunique() > .95 * len(s) and len(s) > 50 and nd > 24:   # FIX: a one-quarter snapshot legitimately has one row per well
+        iss.append("station column looks like a row id (not repeated over time)")
     if "type" in s and s["type"].notna().any() and not s["type"].astype(str).str.contains(r"level|depth", case=False).any(): iss.append("no 'level/depth' rows in data-type column")
     return len(iss) == 0, iss
 
@@ -128,13 +139,18 @@ STATE_CODES = {"andhra pradesh": ["AP"], "arunachal pradesh": ["AR"], "assam": [
 STATE_ALIASES = {"upgw": "uttar pradesh", "orissa": "odisha", "pondicherry": "puducherry", "tamilnadu": "tamil nadu", "j&k": "jammu and kashmir"}
 
 
+_CAT = {}
+
+
 def ckan_search_all(q, base=None, rows=1000):
     """NEW: every package for a query (pages through the whole catalogue, not just the first 100)."""
-    base = base or C.NWDP; out, start = [], 0
+    base = base or C.NWDP; key = (base, q)
+    if key in _CAT: return _CAT[key]
+    out, start = [], 0
     while True:
         r = requests.get(f"{base}/api/3/action/package_search", params={"q": q, "rows": rows, "start": start}, headers=H, timeout=180)
         r.raise_for_status(); res = r.json()["result"]; out += res["results"]; start += rows
-        if start >= res["count"] or not res["results"]: return out
+        if start >= res["count"] or not res["results"]: _CAT[key] = out; return out
 
 
 def gw_kind(title):
@@ -243,5 +259,23 @@ def fetch(q, must, urls, name, prefer=None, strict=False, multi=False, exclude=N
     return out
 
 
+_ENC = {}
+
+
+def enc_of(path):
+    """FIX: some state files are not UTF-8 (e.g. Maharashtra, Telangana). Detect once per file."""
+    if path in _ENC: return _ENC[path]
+    e = "utf-8-sig"
+    try:
+        with open(path, "rb") as f:
+            while True:
+                b = f.read(8 << 20)
+                if not b: break
+                b.decode("utf-8", errors="strict") if len(b) < (8 << 20) else b[:-4].decode("utf-8", errors="strict")
+    except UnicodeDecodeError:
+        e = "latin-1"; note(f"{os.path.basename(path)}: not UTF-8, read as latin-1")
+    _ENC[path] = e; return e
+
+
 def read_head(path):
-    return pd.read_csv(path, nrows=0, encoding="utf-8-sig").columns.tolist()
+    return pd.read_csv(path, nrows=0, encoding=enc_of(path)).columns.tolist()

@@ -45,9 +45,9 @@ def dashboard_tabs(ctx, book):
 
 
 def actual_vs_estimated(ctx, book):
-    st, L = ctx["st"], ctx["L"]
-    t = st[["state", "district", "unit", "latest_depth_m", "n_stations"]].rename(columns={"latest_depth_m": "ACTUAL_latest_depth_m", "n_stations": "actual_stations"})
-    t["actual_month"] = lbl(L); t["actual_type"] = "OBSERVED (median of measured wells)"
+    st = ctx["st"]
+    t = st[["state", "district", "unit", "latest_month", "latest_depth_m", "n_stations"]].rename(columns={"latest_depth_m": "ACTUAL_latest_depth_m", "n_stations": "actual_stations", "latest_month": "actual_month"})
+    t["actual_type"] = "OBSERVED (median of measured wells)"
     G = ctx.get("G_tiers")
     if G is not None:
         e = G[G.gw_class == "ESTIMATED"][["state", "district", "unit", "gw_depth_m", "gw_low_yoy", "gw_high_yoy", "gw_signal_month", "gw_tier_name"]].rename(
@@ -69,7 +69,8 @@ def readme(ctx, book):
     rows = [("Purpose", "India groundwater watch at tehsil level (screening, not an official declaration)"),
             ("Run date", str(TODAY.date())), ("States", ", ".join(sorted(ctx["st"].state.unique()))), ("Groundwater files used", len(ctx["SRC"])),
             ("Groundwater source", "National Water Data Portal (NWIC, Ministry of Jal Shakti) 'Ground Water Level Manual Monthly'"),
-            ("Groundwater period", f"{C.START_YEAR} to {lbl(ctx['spm'].columns.max())}"), ("Latest usable month", lbl(L)),
+            ("Groundwater period", f"{C.START_YEAR} to {lbl(ctx['spm'].columns.max())}"),
+            ("Latest usable month", ctx.get("L_label") or lbl(L)),
             ("Units", "Depth to water in m below ground level (higher = deeper = worse); rainfall mm; reservoir % / m"),
             ("Stations (registry)", int(cs.Stations.iloc[0])), ("Stations with a current actual reading", int(cs.Stations.iloc[4])),
             ("Not included", "Water supply / demand (no open all-India government tehsil-level source)"),

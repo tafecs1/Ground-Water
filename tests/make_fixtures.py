@@ -33,14 +33,25 @@ gw = pd.DataFrame(rows)
 dup = gw[gw["Station Code"] == "W00003"].copy(); dup["Latitude"] += .2; dup["Station Name"] = "Other well"; gw = pd.concat([gw, dup.head(10)])   # conflicting duplicate code
 gw.to_csv(os.path.join(D, "gw_tn.csv"), index=False)
 
+# second state: different schema, no well-ID column, latin-1 encoding, 'Logitude', newline in header, data only to Aug 2026
+kr = []
+for k in range(40):
+    la, lo = 9.5 + k * .03, 76.5 + k * .02
+    for m in pd.date_range("2019-01-01", "2026-08-01", freq="MS"):
+        if rng.random() < .07: continue
+        kr.append({"State": "Kerala", "District": ["Ernakulam", "Thrissur"][k % 2], "Block": f"B{k % 4}", "Site Name": f"Site {k} Caf\u00e9",
+                   "Latitude": la if m.year >= 2021 or k % 3 else np.nan, "Logitude": lo if m.year >= 2021 or k % 3 else np.nan,
+                   "Date of Monitoring": m.strftime("%d/%m/%Y"), "Ground Water \nLevel": round(6 + k / 10 + 2 * np.sin(m.month), 2)})
+pd.DataFrame(kr).to_csv(os.path.join(D, "gw_kl.csv"), index=False, encoding="latin-1")
+
 days = pd.date_range("2020-01-01", "2026-10-31")
 r = []
-for d in districts:
+for d in list(districts) + ["Ernakulam", "Thrissur"]:
     norm = 3 + 6 * np.clip(np.sin(2 * np.pi * (days.dayofyear - 150) / 365), 0, None)
     act = np.where(rng.random(len(days)) < .35, rng.gamma(1.2, norm * 2), 0) * (0.6 if d == "Alpha" else 1.0)
     for dd, a, n in zip(days, act, norm):
         dep = (a - n) / n * 100 if n > 0 else np.nan
-        r.append({"state": "TAMIL NADU", "district": d.upper(), "date": dd.strftime("%Y-%m-%d"), "daily actual": round(a, 1), "daily normal": round(n, 1),
+        r.append({"state": "KERALA" if d in ("Ernakulam", "Thrissur") else "TAMIL NADU", "district": d.upper(), "date": dd.strftime("%Y-%m-%d"), "daily actual": round(a, 1), "daily normal": round(n, 1),
                   "daily departure per": round(dep, 0), "daily category": "x"})
 pd.DataFrame(r).to_csv(os.path.join(D, "rain.csv"), index=False)
 

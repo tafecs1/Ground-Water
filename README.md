@@ -152,7 +152,12 @@ pytest -q                         # 9 tests incl. a full offline run
 GW_LOCAL_ONLY=1 GW_USE_SATELLITE=0 python run.py
 ```
 
-## 6. Honest limits
+## 6. All-India runs
+- Every manual groundwater-level dataset on NWDP is used: the national CGWB dataset (one file per state and period) plus each state department's datasets. Files ending before 2021 are skipped.
+- Each state is processed on its own, with **its own latest usable month** (column `latest_month`; tab `40b_Coverage_By_State`), then the results are merged into one national ranking.
+- Telemetry (recorder) files: up to `GW_MAX_TEL_FILES_PER_STATE` (default 2) per state, smaller resolutions first.
+
+## 7. Honest limits
 - **The station count depends on `GW_STATES`.** Tamil Nadu mode only counts Tamil Nadu wells. Quote all-India numbers only from an `ALL` run.
 - **Retrieval sources.** The code retrieves from NWDP (manual + telemetry), India-WRIS links you provide, IMD rainfall, CWC/India-WRIS reservoir and CGWB extraction files. State groundwater portals without a CSV/API are **not** scraped. Add their files through `GW_FILES` when you have them.
 - **Indian government portals may be slow or block GitHub's US servers.** If downloads fail, the source register shows the error, last week's cached copy is used if one exists, and the run continues.

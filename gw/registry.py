@@ -122,14 +122,20 @@ def build(ctx):
              "shares_coords_with_other_station", "rows_raw", "rows_valid", "rows_negative", "rows_out_of_range", "rows_future", "rows_bad_date", "latest_usable_month", "file_state"]
     R = R[[c for c in order if c in R.columns]]
 
-    # ---- coverage summaries (brief 2.5)
+    ctx.update(registry=R, **summarize(R, lbl(L)))
+    c = R.class_code.value_counts(); note("Registry: " + "; ".join(f"{k_}={int(c.get(k_, 0))}" for k_ in CLASS_TXT) + f" (total {len(R)})")
+    return ctx
+
+
+def summarize(R, Llbl):
+    """Coverage summary, district/tehsil coverage and field list from a registry (one state or all India)."""
     n = len(R); c = R.class_code.value_counts()
     valid = ((R.coordinate_status == "Valid") & (R.n_obs.fillna(0) > 0) & (R.class_code != "F")).sum()
     summ = pd.DataFrame([
         ("Total identified stations (registry)", n), ("Valid stations (valid coordinates, >=1 valid reading, not duplicate)", int(valid)),
         ("Stations with historical observations (any year)", int((R.n_obs.fillna(0) > 0).sum())),
         (f"Stations with observations since {C.START_YEAR}", int((R.months_with_data_since_start.fillna(0) > 0).sum())),
-        (f"A  - actual observation in latest usable month ({lbl(L)}) or later", int(c.get("A", 0))),
+        (f"A  - actual observation in latest usable month ({Llbl}) or later", int(c.get("A", 0))),
         ("A2 - not scheduled in latest month, up to date (seasonal wells)", int(c.get("A2", 0))),
         ("B  - reporting delayed (missed a scheduled reading, last <= 12 months)", int(c.get("B", 0))),
         ("C  - historical only (no reading for > 12 months)", int(c.get("C", 0))),
@@ -154,9 +160,7 @@ def build(ctx):
         t["pct_up_to_date_A_A2"] = (100 * (t.class_A + t.class_A2) / t.stations).round(1)
         t["needs_field_verification"] = R.groupby(keys).needs_field_verification.sum()
         return t.reset_index()
-    ctx.update(registry=R, cov_summary=summ, cov_district=by(["state", "district"]), cov_unit=by(["state", "district", "unit"]),
+    return dict(cov_summary=summ, cov_district=by(["state", "district"]), cov_unit=by(["state", "district", "unit"]),
                field_list=R[R.needs_field_verification][["key", "state", "district", "unit", "station_code", "station_name", "latitude", "longitude",
                                                          "missing_data_class", "latest_actual_obs_date", "field_verification_reason"]],
                coords=R[R.coordinate_status == "Valid"][["key", "latitude", "longitude"]].rename(columns={"latitude": "lat", "longitude": "lon"}))
-    note("Registry: " + "; ".join(f"{k_}={int(c.get(k_, 0))}" for k_ in CLASS_TXT) + f" (total {n})")
-    return ctx

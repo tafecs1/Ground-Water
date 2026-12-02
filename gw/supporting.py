@@ -56,7 +56,7 @@ def rain(ctx):
                                labels=["No rain", "Large deficient", "Deficient", "Normal", "Excess", "Large excess"], right=False).astype(str).replace("nan", "No data")
     r = r.rename(columns={"state": "state_name", "district": "district_name"})
     r["sk"], r["dk"], r["month_lbl"] = r.state_name.map(nz), r.district_name.map(nz), r.month.map(lbl)
-    st = ctx.get("st")
+    st = ctx["sm"][["state", "district"]].drop_duplicates() if "sm" in ctx else ctx.get("st")
     if st is not None:   # NEW: Dharampuri->Dharmapuri, Tuticorin->Thoothukudi, Nilgiri->Nilgiris ...
         mp, log = match_districts(set(zip(r.sk, r.dk)), set(zip(st.state.map(nz), st.district.map(nz))))
         r["dk"] = [mp.get(k, k[1]) for k in zip(r.sk, r.dk)]
@@ -84,14 +84,14 @@ def res_map(cols):
 def reservoir(ctx):
     mine = [s.lower() for s in C.STATES]
     other = [s for s in INDIA_STATES if s not in mine]
-    excl = None if C.STATES == ["ALL"] else other     # national datasets (e.g. Central Water Commission) are kept and filtered by state
+    excl = (["discharge", "scada"] if C.STATES == ["ALL"] else other + ["discharge", "scada"])   # national datasets kept, filtered by state
     paths = fetch("reservoir level storage", [r"reservoir", r"storage|level"], C.RESERVOIR_URL, "res", exclude=excl, multi=True)
     outs = []
     for p in paths:
         cols = read_head(p); m = res_map(cols); note(f"reservoir columns: {cols}\n  mapped: {m}")
         if not m["date"] or not (m["name"] or m["code"]):
             register("Reservoir (CWC/India-WRIS)", p, "SCHEMA ERROR", p, detail=f"no date or reservoir name column; columns {cols}"); continue
-        mode = "storage" if (m["storage"] and m["capacity"]) else "level" if m["level"] else ""
+        mode = "storage" if (m["storage"] and m["capacity"]) else "level" if m["level"] else "storage_only" if m["storage"] else ""
         if not mode:
             register("Reservoir (CWC/India-WRIS)", p, "SCHEMA ERROR", p, detail=f"neither storage+capacity nor level column; columns {cols}"); continue
         ks = [k for k in m if m[k]]
@@ -106,6 +106,8 @@ def reservoir(ctx):
         for k in ("level", "frl", "storage", "capacity"):
             if k in d: d[k] = nump(d[k])
         d = d[d.date.dt.year >= C.START_YEAR - 5].dropna(subset=["date"])
+        if d.empty:
+            register("Reservoir (CWC/India-WRIS)", p, "NO RECENT ROWS", p, detail=f"no dated rows since {C.START_YEAR - 5}"); continue
         D = d.date.max(); d["doy"] = d.date.dt.dayofyear
         if mode == "storage":
             d = d[d.capacity > 0].dropna(subset=["storage"]); d["pct"] = d.storage / d.capacity * 100
@@ -113,7 +115,8 @@ def reservoir(ctx):
             cur = d[d.date >= D - pd.Timedelta(days=7)].sort_values("date").groupby("name").tail(1).set_index("name")
             o = cur[[c for c in ("state", "district", "date", "storage", "capacity", "pct") if c in cur]].join(base).reset_index()
             o["reservoir_rag"] = np.select([o.pct < 20, o.median_pct_same_period.isna(), o.pct < C.RES_MATERIAL * o.median_pct_same_period], ["Red", "No baseline", "Amber"], "Green")
-        else:   # NEW: level-only route: current level vs the same time of year in earlier years, per reservoir
+        else:   # NEW: level-only (or storage-only) route: current value vs the same time of year in earlier years, per reservoir
+            if mode == "storage_only": d["level"] = d["storage"]     # same percentile method, value = storage (mcm)
             d = d.dropna(subset=["level"])
             cur = d[d.date >= D - pd.Timedelta(days=7)].sort_values("date").groupby("name").tail(1).set_index("name")
             hist = d[(d.date.dt.year < D.year) & ((d.doy - D.dayofyear).abs() <= 7)]
@@ -126,12 +129,12 @@ def reservoir(ctx):
             if "frl" in o: o["pct_of_frl"] = np.where(o["frl"] > 0, o["level"] / o["frl"] * 100, np.nan)
             o["reservoir_rag"] = np.select([o.years_of_history.fillna(0) < 3, o.level_percentile_same_period < 10, o.level_percentile_same_period < 33],
                                            ["No baseline", "Red", "Amber"], "Green")
-        o["reservoir_mode"] = mode; o["source_file"] = os.path.basename(p)
+        o["reservoir_mode"] = mode; o["value_type"] = {"level": "water level (m)", "storage_only": "live storage (mcm)", "storage": "% of live capacity"}[mode]; o["source_file"] = os.path.basename(p)
         register("Reservoir (CWC/India-WRIS)", p, f"LOADED ({mode} mode)", p, rows=len(d), detail=f"mapping {m}; data up to {D.date()}")
         note(f"Reservoir data up to: {D.date()} ({mode} mode, {len(o)} reservoirs)"); outs.append(o)
     if not outs: return None
     o = pd.concat(outs, ignore_index=True)
-    st = ctx.get("st")
+    st = ctx["sm"][["state", "district"]].drop_duplicates() if "sm" in ctx else ctx.get("st")
     if st is not None and "district" in o:
         disp = dict(zip(st.district.map(nz), st.district))
         sk = o.state.map(nz) if "state" in o else pd.Series([nz(C.STATES[0])] * len(o))
@@ -178,24 +181,38 @@ def safe(f, ctx):
 
 
 def run(ctx, book):
+    load_support(ctx, book); return merge_support(ctx, book)
+
+
+def load_support(ctx, book):
+    """Rainfall / reservoir / extraction are loaded ONCE (all states) and written as their own tabs."""
     R, RS, EX = safe(rain, ctx), safe(reservoir, ctx), safe(extraction, ctx)
+    if R is not None:
+        book.put("6_Rain_District_Month", R[["state_name", "district_name", "month_lbl", "actual_mm", "normal_mm", "days", "day_coverage", "dev_pct", "imd_category", "imd_rag"]], colour=["imd_rag"])
+        note(f"Rainfall months available: {lbl(R.month.min())} to {lbl(R.month.max())}")
+    if RS is not None: book.put("7_Reservoir_Latest", RS, colour=["reservoir_rag"])
+    if EX is not None: book.put("8_Extraction_Recharge", EX.drop(columns=["sk", "dk", "uk"]), colour=["extraction_rag", "recharge_rag", "cgwb_category"])
+    note("Water supply/demand NOT included (no open all-India govt tehsil-level source)")
+    ctx.update(R=R, RS=RS, EX=EX)
+    return ctx
+
+
+def merge_support(ctx, book):
+    R, RS, EX = ctx.get("R"), ctx.get("RS"), ctx.get("EX")
     st, L = ctx["st"], ctx["L"]
     U = st.copy(); U["sk"], U["dk"], U["uk"] = U.state.map(nz), U.district.map(nz), U.unit.map(nz)
     if R is not None:
         rmax = R.month.max()
-        book.put("6_Rain_District_Month", R[["state_name", "district_name", "month_lbl", "actual_mm", "normal_mm", "days", "day_coverage", "dev_pct", "imd_category", "imd_rag"]], colour=["imd_rag"])
         ok = R[R.dev_pct.notna()]
         ref = ok[ok.month <= L].month.max() if (ok.month <= L).any() else ok.month.max()   # FIX: rain file may start after the GW month
         if ref > L: note(f"Rainfall file starts after the groundwater month ({lbl(L)}): using latest rain month {lbl(ref)} (labelled)")
         rl = ok[ok.month <= ref].sort_values("month").groupby(["sk", "dk"]).tail(1)[["sk", "dk", "month_lbl", "dev_pct", "imd_rag"]] \
             .rename(columns={"month_lbl": "rain_month", "dev_pct": "rain_dev_pct", "imd_rag": "rain_rag"})
-        note(f"Rainfall months available: {lbl(R.month.min())} to {lbl(rmax)}")
         if rmax < L - pd.DateOffset(months=2): rl["rain_rag"] = "Stale"; note(f"Rainfall stale (to {lbl(rmax)}): rain_rag='Stale', excluded from flag counts")
         U = U.merge(rl, on=["sk", "dk"], how="left"); note(f"Rain district match: {U.rain_month.notna().mean():.0%} of units")
         miss = U[U.rain_month.isna()][["state", "district"]].drop_duplicates()
         if len(miss): note(f"Districts without rainfall match ({len(miss)}): {miss.district.head(15).tolist()}")
     if RS is not None:
-        book.put("7_Reservoir_Latest", RS, colour=["reservoir_rag"])
         if {"district"} <= set(RS.columns) and RS.district.notna().any():
             on = ["sk", "dk"] if ("state" in RS and RS.state.notna().any()) else ["dk"]
             w_ = RS.assign(sk=RS.state.map(nz) if "state" in RS else "", dk=RS.district.map(nz), rk=RS.reservoir_rag.map(CAT_ORDER))
@@ -203,13 +220,11 @@ def run(ctx, book):
             U = U.merge(w_, on=on, how="left"); note(f"Reservoir district match: {U.reservoir_rag.notna().mean():.0%} of units")
         else: note("Reservoir file has no district column: sheet 7 written, not merged to tehsils")
     if EX is not None:
-        book.put("8_Extraction_Recharge", EX.drop(columns=["sk", "dk", "uk"]), colour=["extraction_rag", "recharge_rag", "cgwb_category"])
         on = ["sk", "dk", "uk"] if (EX.level == "unit").all() else ["sk", "dk"]
         U = U.merge(EX.drop_duplicates(on)[on + ["stage_pct", "cgwb_category", "extraction_rag", "recharge_rag"]], on=on, how="left")
         note(f"Extraction match: {U.stage_pct.notna().mean():.0%} of units at {on}")
     fl = [c for c in ["rag_yoy", "rain_rag", "reservoir_rag", "extraction_rag", "recharge_rag"] if c in U]
     U["red_flags"], U["amber_flags"] = (U[fl] == "Red").sum(axis=1), (U[fl] == "Amber").sum(axis=1)
     book.put("5_Integrated_Status", U.drop(columns=["sk", "dk", "uk"]).sort_values(["red_flags", "amber_flags"], ascending=False), colour=fl + ["indicator"])
-    note("Water supply/demand NOT included (no open all-India govt tehsil-level source)")
-    ctx.update(R=R, RS=RS, EX=EX, U=U, fl=fl)
+    ctx.update(U=U, fl=fl)
     return ctx

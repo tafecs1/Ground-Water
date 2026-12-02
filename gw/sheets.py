@@ -32,14 +32,15 @@ class Book:
            "Amber": (1, .9, .6), "Watch": (1, .9, .6), "Semi-critical": (1, .9, .6), "AMBER": (1, .9, .6),
            "Red": (.96, .7, .69), "Low": (.96, .7, .69), "Critical": (.96, .7, .69), "Over-exploited": (.96, .7, .69), "RED": (.96, .7, .69), "CRITICAL": (.85, .45, .45)}
 
-    def __init__(self, gc=None, sheet_id=""):
-        self.gc, self.sheet_id, self.sh = gc, sheet_id, None
+    def __init__(self, gc=None, sheet_id="", write_csv=True):
+        self.gc, self.sheet_id, self.sh, self.write_csv = gc, sheet_id, None, write_csv
         self.tabs = {}           # name -> (df, colour)
         self.tab_dir = os.path.join(C.OUT_DIR, "tabs"); os.makedirs(self.tab_dir, exist_ok=True)
 
     def put(self, name, df, colour=(), first=False):
         df = pd.DataFrame(df).copy()
         self.tabs[name] = (df, list(colour))
+        if not self.write_csv: return
         safe = re.sub(r"[^A-Za-z0-9_.-]+", "_", name)
         df.to_csv(os.path.join(self.tab_dir, f"{safe}.csv"), index=False)
 
