@@ -9,9 +9,12 @@ from gw.common import note, register, lbl, LOG
 from gw.sheets import Book
 from gw import auth, core, registry, supporting, exports, reports
 
-ORDER = ["README", "D1_Tehsil_Latest", "D2_Tehsil_Month", "D3_Stations", "D4_District_Coverage", "0a_Definitions",
-         "40_Coverage_Summary", "40b_Coverage_By_State", "41_Station_Registry", "42_Coverage_District", "43_Coverage_Tehsil", "44_Field_Verification",
-         "1_Status_Latest", "3.1_Month_x_Year", "3.2_MoM", "3.3_YTD", "4_YoY_Monthly", "13_Station_Trends", "Stations"]
+ORDER = ["README", "D1_Tehsil_Latest", "D2_Tehsil_Month", "D4_District_Coverage", "0a_Definitions",
+         "40_Coverage_Summary", "40b_Coverage_By_State", "42_Coverage_District", "43_Coverage_Tehsil",
+         "20_Ranked_Taluks", "12_Early_Warning", "25_Management_Lists", "26_Hotspots", "27b_District_Summary", "1_Status_Latest",
+         "14_Forecast_1_3m", "19b_Actual_vs_Estimate_vs_Prediction", "29_BackTest_Summary", "24_Calc_Validation", "99_Source_Register",
+         "D3_Stations", "44_Field_Verification", "3.1_Month_x_Year", "3.2_MoM", "3.3_YTD", "4_YoY_Monthly", "13_Station_Trends", "9_Run_Log"]
+SHEET_SKIP = {"Stations", "41_Station_Registry"}   # duplicates of D3_Stations; full versions are in the CSV / Excel artifact
 STATIC = lambda n: n.startswith("0") or n in ("18b_Logic_SelfTest", "33_Agri_Tractor_Implications")
 SEV = {"CRITICAL": 0, "RED": 1, "AMBER": 2, "GREEN": 3, "UNASSESSED": 4}
 
@@ -120,6 +123,7 @@ def main():
     try: note(f"District reports written to {reports.write_all()}")
     except Exception as ex: note(f"[reports] skipped: {ex}")
     book.put("9_Run_Log", pd.DataFrame({"Run log": LOG}))
+    for n in SHEET_SKIP: book.sheet_skip.add(n)
     book.flush(order=ORDER)                    # 8. Google Sheet (written last)
     note(f"DONE in {time.time() - t0:.0f}s | coverage: " + "; ".join(f"{r.Measure.split(' (')[0]}={r.Stations}" for r in ctx["cov_summary"].head(10).itertuples()))
 
