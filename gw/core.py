@@ -91,6 +91,7 @@ def load(path, st, keep=None, prefix=""):
     to_date = date_parser(smp["date"])
     if C.VALIDATE_MAPPING:
         ok, iss = validate_mapping(smp.assign(date=to_date(smp["date"])), C.MIN_VAL, C.MAX_VAL, m["value"], require_xy="lat" in smp)
+        if not ok and iss == ["value column is empty"]: raise ValueError("NO READINGS YET (file published without values; will load automatically once filled)")
         if not ok: raise ValueError("column validation failed: " + "; ".join(iss) + " -> fix with GW_COLMAP")
     parts, raw, last, at = [], [], [], []
     now = pd.Timestamp.now()

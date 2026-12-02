@@ -35,6 +35,7 @@ class Book:
     def __init__(self, gc=None, sheet_id="", write_csv=True):
         self.gc, self.sheet_id, self.sh, self.write_csv = gc, sheet_id, None, write_csv
         self.tabs = {}           # name -> (df, colour)
+        self.sheet_skip = set()  # tabs kept as CSV/Excel only
         self.tab_dir = os.path.join(C.OUT_DIR, "tabs"); os.makedirs(self.tab_dir, exist_ok=True)
 
     def put(self, name, df, colour=(), first=False):
@@ -57,7 +58,7 @@ class Book:
             note("Google Sheets not written (GW_LOCAL_ONLY or no GW_SHEET_ID). All tabs are in out/tabs/*.csv"); return
         import gspread
         self.sh = self._retry(lambda: self.gc.open_by_key(self.sheet_id), "open")
-        names = list(self.tabs)
+        names = [n for n in self.tabs if n not in self.sheet_skip]
         if order: names = [n for n in order if n in self.tabs] + [n for n in names if n not in order]
         existing = {ws.title: ws for ws in self._retry(self.sh.worksheets, "list")}
         meta = self._retry(lambda: self.sh.fetch_sheet_metadata({"fields": "sheets(properties(sheetId,title),conditionalFormats)"}), "metadata")

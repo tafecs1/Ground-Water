@@ -29,6 +29,10 @@ def dashboard_tabs(ctx, book):
     xy = reg.dropna(subset=["latitude"]).groupby(["state", "district", "unit"])[["latitude", "longitude"]].mean().round(4).reset_index()
     d1 = d1.merge(xy, on=["state", "district", "unit"], how="left")
     d1.insert(0, "geo_key", geo_key(d1)); d1["state_key"], d1["district_key"] = d1.state.map(nz), d1.district.map(nz)
+    lm = pd.to_datetime(d1.latest_month, format="%b %Y", errors="coerce")
+    d1["data_age_months"] = (TODAY.year - lm.dt.year) * 12 + (TODAY.month - lm.dt.month)
+    d1["data_currency"] = np.select([d1.data_age_months <= 3, d1.data_age_months <= 12], ["CURRENT (<=3 months old)", "LAGGED (4-12 months old)"],
+                                    "STALE (>12 months old: history only, not current status)")
     d1["run_date"] = str(TODAY.date())
     d2 = ctx["tm"].copy(); d2.insert(0, "geo_key", geo_key(d2)); d2["month"] = d2.month.dt.strftime("%Y-%m-%d")
     d2 = d2[["geo_key", "state", "district", "unit", "month", "depth_med_m", "n_stations"]]   # compact: fits all-India in the Sheet
