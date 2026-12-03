@@ -24,7 +24,7 @@ concurrency:
 jobs:
   run:
     runs-on: ubuntu-latest
-    timeout-minutes: 340
+    timeout-minutes: 355
     env:
       GW_STATES: ${{ inputs.states || vars.GW_STATES || 'Tamil Nadu' }}
       GW_USE_SATELLITE: ${{ inputs.satellite || vars.GW_USE_SATELLITE || '1' }}
