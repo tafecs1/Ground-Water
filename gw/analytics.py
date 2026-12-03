@@ -19,6 +19,8 @@ def run(ctx, book):
     tm, spm, meta, meta0, L, K, st, U = (ctx[k] for k in ("tm", "spm", "meta", "meta0", "L", "K", "st", "U"))
     yoy, mom, ytd, trend, GEO, cm, detect = (ctx[k] for k in ("yoy", "mom", "ytd", "trend", "GEO", "cm", "detect"))
     R, RS, EX, gsat, coords = ctx.get("R"), ctx.get("RS"), ctx.get("EX"), ctx.get("g_sat"), ctx["coords"]
+    if isinstance(gsat, pd.DataFrame) and len(gsat):   # FIX: same unit name at tehsil and block level -> one row per state/district/unit
+        gsat = gsat.groupby(KEYS, as_index=False).first()
     WEIGHTS, CONF, CLASS_T = C.WEIGHTS, C.CONF, C.CLASS_T
     START_YEAR, MIN_VAL, MAX_VAL, MIN_MONTH_FRAC = C.START_YEAR, C.MIN_VAL, C.MAX_VAL, C.MIN_MONTH_FRAC
 

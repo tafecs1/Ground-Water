@@ -11,7 +11,12 @@ def run(ctx, book):
     coords, meta0, K, U, fl, L = ctx["coords"], ctx["meta0"], ctx["K"], ctx["U"], ctx["fl"], ctx["L"]
     sc = coords[coords.key.isin(meta0.index)].drop_duplicates("key")
     if sc.empty: raise RuntimeError("No stations with valid coordinates; satellite skipped")
-    if C.MAX_STATIONS: sc = sc.sample(min(C.MAX_STATIONS, len(sc)), random_state=0)
+    # NEW: a few wells per tehsil are enough (the tehsil value is a median); keeps big states inside the time limit
+    sc = sc.join(meta0[["state", "district", "unit"]], on="key").sample(frac=1, random_state=0)
+    sc = sc.groupby(["state", "district", "unit"]).head(C.SAT_MAX_PER_UNIT)
+    cap = C.MAX_STATIONS or C.SAT_MAX_PER_STATE
+    if len(sc) > cap: sc = sc.sample(cap, random_state=0)
+    sc = sc[["key", "lat", "lon"]]
     note(f"Satellite: stations with valid coordinates: {len(sc)}")
     anchor = (L + pd.offsets.MonthEnd(0)).date() if C.SAT_ANCHOR == "groundwater_month" else C.TODAY
     END = ee.Date(anchor.isoformat()).advance(1, "day")
@@ -25,7 +30,7 @@ def run(ctx, book):
         e = END.advance(-k, "year"); s = e.advance(-C.WIN_DAYS, "day")
         return ee.ImageCollection("COPERNICUS/S2_SR_HARMONIZED").filterDate(s, e).filter(ee.Filter.lt("CLOUDY_PIXEL_PERCENTAGE", 70)).map(smask).median()
     now, ly = comp(0), comp(1)
-    nb = max(1, anchor.year - max(C.START_YEAR, 2019))          # Sentinel-2 SR global coverage starts 2017-2019
+    nb = max(1, min(3, anchor.year - max(C.START_YEAR, 2019)))  # baseline: up to 3 earlier years (lighter for Earth Engine)
     base = ee.ImageCollection([comp(k) for k in range(1, nb + 1)]).mean()
     crop = ee.ImageCollection("ESA/WorldCover/v200").first().eq(40)
     sat = (now.rename(["ndvi_now", "ndmi_now"]).addBands(ly.rename(["ndvi_ly", "ndmi_ly"])).addBands(base.rename(["ndvi_base", "ndmi_base"]))
@@ -48,7 +53,7 @@ def run(ctx, book):
     def run_batch(df, img, scale, buf):
         fc = ee.FeatureCollection([ee.Feature(ee.Geometry.Point([r.lon, r.lat]), {"key": r.key}) for r in df.itertuples()])
         if buf: fc = fc.map(lambda f: f.buffer(buf))
-        out = img.reduceRegions(collection=fc, reducer=ee.Reducer.mean(), scale=scale, tileScale=4).getInfo()["features"]
+        out = img.reduceRegions(collection=fc, reducer=ee.Reducer.mean(), scale=scale, tileScale=8).getInfo()["features"]
         return pd.DataFrame([f["properties"] for f in out])
 
     CK = os.path.join(C.DATA_DIR, f"sat_partial_{anchor}_{''.join(ch for ch in str(ctx.get('run_state', 'all')) if ch.isalnum())}.pkl")
@@ -58,7 +63,9 @@ def run(ctx, book):
         b = todo.iloc[i:i + C.BATCH]
         for att in range(3):
             try: sparts.append(run_batch(b, sat, 30, C.BUFFER_M).merge(run_batch(b, rimg, 5566, 0), on="key", how="outer")); break
-            except Exception as e: print("batch retry", att, str(e)[:120], flush=True); time.sleep(10)
+            except Exception as e:
+                print("batch retry", att, str(e)[:120], flush=True); time.sleep(10)
+                if "timed out" in str(e).lower() and len(b) > 30: b = b.iloc[: len(b) // 2]   # smaller batch after a timeout
         else: note(f"Satellite batch starting {i} failed 3x: skipped")
         if sparts and (i // C.BATCH) % 5 == 0: pd.concat(sparts, ignore_index=True).to_pickle(CK)
     if not sparts: raise RuntimeError("No satellite results returned")

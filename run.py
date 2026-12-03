@@ -19,6 +19,9 @@ STATIC = lambda n: n.startswith("0") or n in ("18b_Logic_SelfTest", "33_Agri_Tra
 SEV = {"CRITICAL": 0, "RED": 1, "AMBER": 2, "GREEN": 3, "UNASSESSED": 4}
 
 
+T0 = time.time()
+
+
 def process(ctx, book):
     """Everything after loading, for the stations in ctx."""
     core.build(ctx)
@@ -29,10 +32,19 @@ def process(ctx, book):
     book.put("3.3_YTD", ctx["ytd"]); book.put("4_YoY_Monthly", ctx["yoy"], colour=["rag_yoy"]); book.put("Stations", ctx["sta"])
     book.put("13_Station_Trends", ctx["stt"].reset_index())
     supporting.merge_support(ctx, book)
-    if ctx["EE_OK"]:
+    mins = (time.time() - T0) / 60
+    age = (C.TODAY.year - ctx["L"].year) * 12 + C.TODAY.month - ctx["L"].month
+    sat_ok = ctx["EE_OK"]
+    if sat_ok and age > C.SAT_MAX_AGE_MONTHS:
+        note(f"Satellite skipped for this state: groundwater data is {age} months old (> {C.SAT_MAX_AGE_MONTHS}); a satellite picture of that old month adds little"); sat_ok = False
+    if sat_ok and mins > C.TIME_BUDGET_MIN * 0.6:
+        note(f"Satellite skipped: {mins:.0f} min used of the {C.TIME_BUDGET_MIN}-min budget"); sat_ok = False
+    if sat_ok:
         try:
             from gw import satellite; satellite.run(ctx, book)
         except Exception as ex: note(f"[satellite] SKIPPED: {str(ex)[:300]}"); register("Satellite module", "", "ERROR", detail=ex)
+    if C.RUN_FALLBACK and (time.time() - T0) / 60 > C.TIME_BUDGET_MIN * 0.8:
+        note("Telemetry/fallback tiers skipped for this state: time budget nearly used"); C.MAX_TEL_FILES = 0
     if C.RUN_FALLBACK:
         try:
             from gw import fallback; fallback.run(ctx, book)

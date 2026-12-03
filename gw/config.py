@@ -42,7 +42,11 @@ SHEET_CELL_BUDGET = int(_env("GW_SHEET_CELL_BUDGET", 9_000_000))   # NEW: whole 
 MAX_TEL_FILES = int(_env("GW_MAX_TEL_FILES", 8))                    # NEW: newest telemetry datasets only (they are large hourly files)
 MAX_RES_FILES = int(_env("GW_MAX_RES_FILES", 15))
 MAX_TEL_FILES_PER_STATE = int(_env("GW_MAX_TEL_FILES_PER_STATE", 2))   # all-India runs: telemetry files per state
-PER_STATE = _bool("GW_PER_STATE", True)                                   # all-India: each state gets its own latest month
+PER_STATE = _bool("GW_PER_STATE", True)
+SAT_MAX_PER_UNIT = int(_env("GW_SAT_MAX_PER_UNIT", 2))      # satellite: wells sampled per tehsil (unit value is a median anyway)
+SAT_MAX_PER_STATE = int(_env("GW_SAT_MAX_PER_STATE", 500))  # satellite: hard cap per state
+SAT_MAX_AGE_MONTHS = int(_env("GW_SAT_MAX_AGE_MONTHS", 12)) # satellite only where groundwater data is <= 12 months old
+TIME_BUDGET_MIN = int(_env("GW_TIME_BUDGET_MIN", 290))       # stop optional modules before GitHub's 6-hour limit                                   # all-India: each state gets its own latest month
 
 # ----------------------------------------- SOURCES -------------------------------------------
 NWDP = "https://nwdp.nwic.gov.in"
@@ -69,7 +73,7 @@ MIN_MONTH_FRAC = 0.5
 MIN_VAL, MAX_VAL = 0, 300
 RES_MATERIAL = 0.8
 WIN_DAYS, RAIN_DAYS = 45, 90
-BUFFER_M, BATCH = 1500, 400
+BUFFER_M, BATCH = 1500, 150
 MAX_STATIONS = int(_env("GW_MAX_STATIONS", 0))
 SAT_ANCHOR = _env("GW_SAT_ANCHOR", "groundwater_month")   # FIX: satellite window ends at the latest GW month (or "today")
 RAIN_MIN_DAY_COVER = 0.8                                   # NEW: month needs >= 80% of days with rainfall data
