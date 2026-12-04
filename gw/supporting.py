@@ -50,10 +50,11 @@ def rain(ctx):
     r = g.agg(actual_mm=("actual", "sum"), normal_mm=("normal", "sum"), days=("date", "nunique")).reset_index()
     r["days_in_month"] = r.month.dt.days_in_month
     r["day_coverage"] = (r.days / r.days_in_month).round(2)
-    r["dev_pct"] = np.where((r.normal_mm > 0) & (r.day_coverage >= C.RAIN_MIN_DAY_COVER), (r.actual_mm - r.normal_mm) / r.normal_mm * 100, np.nan)
+    r["dev_pct"] = np.where((r.normal_mm >= C.RAIN_MIN_NORMAL_MM) & (r.day_coverage >= C.RAIN_MIN_DAY_COVER), (r.actual_mm - r.normal_mm) / r.normal_mm * 100, np.nan)
     r["imd_rag"] = np.select([r.dev_pct.isna(), r.dev_pct >= -19, r.dev_pct >= -59], ["No data", "Green", "Amber"], "Red")
     r["imd_category"] = pd.cut(r.dev_pct, [-np.inf, -99.5, -60, -20, 19.5, 59.5, np.inf],
                                labels=["No rain", "Large deficient", "Deficient", "Normal", "Excess", "Large excess"], right=False).astype(str).replace("nan", "No data")
+    r.loc[r.normal_mm < C.RAIN_MIN_NORMAL_MM, "imd_category"] = f"Dry month (normal < {C.RAIN_MIN_NORMAL_MM} mm): not scored"
     r = r.rename(columns={"state": "state_name", "district": "district_name"})
     r["sk"], r["dk"], r["month_lbl"] = r.state_name.map(nz), r.district_name.map(nz), r.month.map(lbl)
     st = ctx["sm"][["state", "district"]].drop_duplicates() if "sm" in ctx else ctx.get("st")
@@ -204,8 +205,12 @@ def merge_support(ctx, book):
     if R is not None:
         rmax = R.month.max()
         ok = R[R.dev_pct.notna()]
-        ref = ok[ok.month <= L].month.max() if (ok.month <= L).any() else ok.month.max()   # FIX: rain file may start after the GW month
-        if ref > L: note(f"Rainfall file starts after the groundwater month ({lbl(L)}): using latest rain month {lbl(ref)} (labelled)")
+        ref = ok[ok.month <= L].month.max() if (ok.month <= L).any() else ok.month.max()
+        gap = abs((ref.year - L.year) * 12 + ref.month - L.month) if pd.notna(ref) else 999
+        if gap > C.RAIN_MAX_GAP_MONTHS:   # FIX: never score Nov-2026 rain against Jan-2024 groundwater
+            note(f"Rainfall NOT used: latest usable rain month {lbl(ref) if pd.notna(ref) else '-'} is {gap} months from the groundwater month {lbl(L)}")
+            ok = ok.iloc[0:0]
+        elif ref > L: note(f"Rainfall month {lbl(ref)} is {gap} month(s) after the groundwater month {lbl(L)} (labelled)")
         rl = ok[ok.month <= ref].sort_values("month").groupby(["sk", "dk"]).tail(1)[["sk", "dk", "month_lbl", "dev_pct", "imd_rag"]] \
             .rename(columns={"month_lbl": "rain_month", "dev_pct": "rain_dev_pct", "imd_rag": "rain_rag"})
         if rmax < L - pd.DateOffset(months=2): rl["rain_rag"] = "Stale"; note(f"Rainfall stale (to {lbl(rmax)}): rain_rag='Stale', excluded from flag counts")

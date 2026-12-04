@@ -77,6 +77,9 @@ BUFFER_M, BATCH = 1500, 150
 MAX_STATIONS = int(_env("GW_MAX_STATIONS", 0))
 SAT_ANCHOR = _env("GW_SAT_ANCHOR", "groundwater_month")   # FIX: satellite window ends at the latest GW month (or "today")
 RAIN_MIN_DAY_COVER = 0.8                                   # NEW: month needs >= 80% of days with rainfall data
+RAIN_MIN_NORMAL_MM = 10                                    # NEW: dry month (normal < 10 mm): % deviation is meaningless (-100% on a 3 mm normal)
+RAIN_MAX_GAP_MONTHS = 3                                    # NEW: rainfall is used only if its month is within 3 months of the groundwater month
+GEO_BLANKS = {"", "-", "--", "---", ".", "na", "n/a", "nil", "none", "null", "nan", "0", "not available", "unknown"}
 
 # NEW: station trend (Sen's slope + Mann-Kendall) and registry
 MIN_TREND_OBS, MIN_TREND_YEARS, TREND_P = 12, 3, 0.05

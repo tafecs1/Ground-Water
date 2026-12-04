@@ -78,7 +78,7 @@ def run(ctx, book):
     g["ndvi_yoy"] = g.ndvi_now - g.ndvi_ly
     g["ndvi_vs_base_pct"] = np.where(g.ndvi_base > 0.05, (g.ndvi_now - g.ndvi_base) / g.ndvi_base * 100, np.nan)
     g["ndmi_vs_base"] = g.ndmi_now - g.ndmi_base
-    g["rain_dev_pct"] = np.where(g.rain_norm_mm > 1, (g.rain_now_mm - g.rain_norm_mm) / g.rain_norm_mm * 100, np.nan)
+    g["rain_dev_pct"] = np.where(g.rain_norm_mm >= 3 * C.RAIN_MIN_NORMAL_MM, (g.rain_now_mm - g.rain_norm_mm) / g.rain_norm_mm * 100, np.nan)
     g["veg_rag"] = np.select([g.ndvi_vs_base_pct.isna(), g.ndvi_vs_base_pct >= -10, g.ndvi_vs_base_pct >= -25], ["No data", "Green", "Amber"], "Red")
     g["moisture_rag"] = np.select([g.ndmi_vs_base.isna(), g.ndmi_vs_base >= -0.03, g.ndmi_vs_base >= -0.08], ["No data", "Green", "Amber"], "Red")
     g["chirps_rag"] = np.select([g.rain_dev_pct.isna(), g.rain_dev_pct >= -19, g.rain_dev_pct >= -59], ["No data", "Green", "Amber"], "Red")

@@ -1,5 +1,5 @@
 """CELL 1 (MAIN) - groundwater load + tehsil tables. Logic is the Colab notebook's, with fixes marked FIX / NEW."""
-import calendar
+import calendar, re
 import numpy as np, pandas as pd, requests
 from . import config as C
 from .common import (note, register, dl, pick, nz, num, lbl, date_parser, validate_mapping, read_head, H, TODAY,
@@ -101,6 +101,7 @@ def load(path, st, keep=None, prefix=""):
         if prefix: ch["station"] = prefix + ch["station"]              # NEW: CGWB codes kept apart from state-department codes
         ch["date"] = to_date(ch["date"]); vraw = ch["value"]; ch["value"] = pd.to_numeric(vraw, errors="coerce")
         for c in GEO: ch[c] = ch[c].fillna("").astype(str).str.strip().str.title() if c in ch else ""
+        for c in GEO: ch[c] = ch[c].where(~ch[c].str.lower().isin(C.GEO_BLANKS), "")   # FIX: '-' is not a tehsil name
         ch["state"] = ch.state.where(ch.state != "", st.title() or "Unknown")   # FIX: blank state -> file's state (stable station keys)
         if keep: ch = ch[ch.state.map(nz).isin(keep)]
         if ch.empty: continue
@@ -162,6 +163,31 @@ def newest_source(s_, urls):
     return best[0]
 
 
+_SUFFIX = re.compile(r"([\s_\-.]+(deep|middle|mid|shallow|pz|piezo(meter)?|[dms]|i{1,3}|\d{1,2}))+$", re.I)
+
+
+def nested_piezometers(att, sm, keys):
+    """NEW: CGWB 'nested piezometers' (e.g. Sundran S / M / D) measure DIFFERENT aquifer depths at ONE point.
+    Deep/middle ones read 60-90 m and are not the water table, and '_1' duplicates double-count a well.
+    Rule: same state, same coordinates (4 dp) and same code after removing a D/M/S/deep/_1 suffix -> keep the
+    shallowest (water-table) piezometer for tehsil values; the others stay in the registry, flagged."""
+    a = att[att.key.isin(keys)].copy()
+    if a.empty or "lat" not in a: return pd.Series(dtype=object)
+    a["lat"], a["lon"] = num(a["lat"]), num(a["lon"])
+    a = a.dropna(subset=["lat", "lon"]).drop_duplicates("key")
+    a["base"] = a.station.astype(str).str.replace(_SUFFIX, "", regex=True).str.strip().str.upper()
+    a["has_sfx"] = a.base != a.station.astype(str).str.strip().str.upper()
+    a["pt"] = a["lat"].round(4).astype(str) + "," + a["lon"].round(4).astype(str)
+    a["med"] = a.key.map(sm.groupby("station").value.median())
+    out = {}
+    for _, g in a.groupby(["state", "pt", "base"]):
+        if len(g) < 2 or not g.has_sfx.any() or g.med.isna().all(): continue
+        keep = g.med.idxmin()
+        for i, r_ in g.iterrows():
+            if i != keep: out[r_.key] = f"deeper piezometer / duplicate code at the same point as {g.loc[keep, 'station']} (median {r_.med:.1f} m vs {g.loc[keep, 'med']:.1f} m): not used in tehsil water-table values"
+    return pd.Series(out, dtype=object)
+
+
 # ------------------------------------ RUN ------------------------------------
 def run(ctx):
     load_all(ctx); return build(ctx)
@@ -208,6 +234,11 @@ def build(ctx):
     note(f"Stations with data >= {C.START_YEAR}: {len(meta0)} | by unit level: {meta0.unit_level.value_counts().to_dict()}")
     meta = meta0[K][meta0.unit != ""]
     if len(meta) < len(meta0): note(f"{len(meta0) - len(meta)} stations have no tehsil/block/district name: kept in the registry, excluded from unit tables")
+    nested = nested_piezometers(att, sm, meta.index)
+    if len(nested):
+        meta = meta.drop(index=nested.index, errors="ignore")
+        note(f"{len(nested)} deeper nested piezometers / duplicate codes excluded from tehsil water-table values (kept in registry, column excluded_from_tehsil_value)")
+    ctx["nested"] = nested
     spm = sm[sm.station.isin(meta.index)].groupby(["station", "month"]).value.mean().unstack("month")
     spm = spm.reindex(columns=pd.date_range(spm.columns.min(), spm.columns.max(), freq="MS")); spm.columns.name = "month"
     spm_all = sm.groupby(["station", "month"]).value.mean().unstack("month")        # NEW: incl. unassigned stations (registry)

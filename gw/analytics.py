@@ -53,6 +53,7 @@ def run(ctx, book):
         d["val"] = pd.to_numeric(d["value"], errors="coerce")
         d = d[(d.date_p >= pd.Timestamp(START_YEAR, 1, 1)) | d.date_p.isna()].copy()
         for c in GEO: d[c] = d[c].fillna("").astype(str).str.strip().str.title() if c in d else ""
+        for c in GEO: d[c] = d[c].where(~d[c].str.lower().isin(C.GEO_BLANKS), "")   # FIX: '-' is not a tehsil name
         d["state"] = d.state.where(d.state != "", d.file_state.str.title())
         d["skey"] = d.state + "|" + d.station
         f = pd.DataFrame(index=d.index)
@@ -130,6 +131,8 @@ def run(ctx, book):
 
     def reproduce(A):
         v = A["valid"]; um = A["unit_map"]; out = []
+        nk = set(ctx.get("nested", pd.Series(dtype=object)).index)
+        if nk: v = v[~v.skey.isin(nk)]; um = um[~um.index.isin(nk)]
         pv = v.pivot_table(index="skey", columns="month", values="val", aggfunc="mean")
         pv = pv.reindex(columns=pd.date_range(pv.columns.min(), pv.columns.max(), freq="MS"))
         umap = um[KEYS]; um_m = pv.stack().rename("v").reset_index().rename(columns={"level_1": "month"}).merge(umap.reset_index(), on="skey")
@@ -257,10 +260,12 @@ def run(ctx, book):
     def rain_dev():
         if isinstance(gsat, pd.DataFrame) and "rain_dev_pct" in gsat:
             return gsat.set_index(KEYS).rain_dev_pct, "CHIRPS 90-day (satellite)"
-        if R is not None and R.dev_pct.notna().any() and R.month.max() >= L - pd.DateOffset(months=2):
+        if R is not None and R.dev_pct.notna().any():
             ok = R[R.dev_pct.notna()]; ref = ok[ok.month <= L].month.max() if (ok.month <= L).any() else ok.month.max()
+            if abs((ref.year - L.year) * 12 + ref.month - L.month) > C.RAIN_MAX_GAP_MONTHS:
+                return pd.Series(np.nan, index=base.index), f"unavailable (rain month {lbl(ref)} does not match groundwater month {lbl(L)})"
             w3 = ok[(ok.month <= ref) & (ok.month > ref - pd.DateOffset(months=3))].groupby(["sk", "dk"]).agg(a=("actual_mm", "sum"), n=("normal_mm", "sum"), k=("month", "nunique"))
-            r = (100 * (w3.a - w3.n) / w3.n.where(w3.n > 0)).where(w3.k >= 2)
+            r = (100 * (w3.a - w3.n) / w3.n.where(w3.n >= 3 * C.RAIN_MIN_NORMAL_MM)).where(w3.k >= 2)   # dry season: not scored
             return UN.assign(sk=UN.state.map(nz), dk=UN.district.map(nz)).join(r.rename("dev"), on=["sk", "dk"]).set_index(KEYS).dev, f"IMD district cumulative, 3 months to {lbl(ref)}"
         return pd.Series(np.nan, index=base.index), "unavailable (no fresh rainfall)"
     RAIN, rain_src = rain_dev(); T0["rain_dev_pct"] = RAIN; T0["rain_source"] = rain_src

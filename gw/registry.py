@@ -107,6 +107,8 @@ def build(ctx):
                     (R.rows_out_of_range.fillna(0) + R.rows_negative.fillna(0) > 0, "readings outside 0-300 m")]:
         why = why + np.where(cond, t + "; ", "")
     R["field_verification_reason"] = why.str.rstrip("; ")
+    nest = ctx.get("nested", pd.Series(dtype=object))
+    R["excluded_from_tehsil_value"] = R.index.map(lambda k: nest.get(k, "")) if len(nest) else ""
     R["needs_field_verification"] = R.field_verification_reason != ""
     R["latest_actual_value_m_bgl"] = R.last_value
     R["latest_actual_obs_date"] = R.last_obs.dt.date
@@ -118,7 +120,7 @@ def build(ctx):
              "first_obs_date", "latest_actual_obs_date", "latest_actual_value_m_bgl", "n_obs", "months_with_data_since_start", "reporting_frequency",
              "expected_months", "expected_readings", "expected_readings_received", "missing_expected_readings", "data_completeness_pct",
              "due_in_latest_month", "months_since_last_obs", "class_code", "missing_data_class", "reporting_delayed", "activity_status",
-             "needs_field_verification", "field_verification_reason", "n_coordinate_pairs", "coord_spread_km", "n_station_names",
+             "needs_field_verification", "field_verification_reason", "excluded_from_tehsil_value", "n_coordinate_pairs", "coord_spread_km", "n_station_names",
              "shares_coords_with_other_station", "rows_raw", "rows_valid", "rows_negative", "rows_out_of_range", "rows_future", "rows_bad_date", "latest_usable_month", "file_state"]
     R = R[[c for c in order if c in R.columns]]
 
