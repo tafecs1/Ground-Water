@@ -201,6 +201,12 @@ def test_end_to_end_offline(tmp_path):
     assert r.returncode == 0, r.stdout[-3000:] + r.stderr[-3000:]
     out = tmp_path / "out"
     reg = pd.read_csv(out / "station_registry.csv")
+    nest = reg.set_index("station_code").excluded_from_tehsil_value.fillna("")
+    assert nest["NEST S"] == "" and nest["NEST M"] != "" and nest["NEST D"] != ""
+    st = pd.read_csv(out / "tabs" / "1_Status_Latest.csv")
+    assert not (st.unit.astype(str).str.strip() == "-").any()                       # '-' is not a tehsil
+    assert st[st.unit == "Alpha-T1"].latest_depth_m.iloc[0] < 40                     # deep piezometers not in the water-table median
+    reg = reg[~reg.station_code.astype(str).str.match(r"NEST|DASH")]
     assert len(reg) == 120 and pd.to_datetime(reg.latest_actual_obs_date).max() >= pd.Timestamp("2026-09-01") and set(reg.class_code) <= {"A", "A2", "B", "C", "D", "E", "F"}
     assert (reg.class_code == "E").sum() == 0                     # never inferred from missing data
     calc = pd.read_csv(out / "tabs" / "24_Calc_Validation.csv")

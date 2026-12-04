@@ -29,6 +29,21 @@ for d, (la, lo) in districts.items():
                                     "Well Type": "Dug well", "Well Use": "Monitoring", "Well Depth": 40, "Aquifer Type": "Unconfined", "Major Aquifer": "Granite",
                                     "Data Acquisition Time": (m + pd.Timedelta(days=int(rng.integers(0, 25)))).strftime("%d-%m-%Y 10:00" if m < pd.Timestamp("2026-07-01") else "%Y-%m-%dT10:00:00"),
                                     "Data Value": round(max(v, 0.1), 2), "Unit": "m"}))
+# nested piezometer (same point, S/M/D) and a placeholder tehsil '-'
+for sfx, base in (("S", 6.0), ("M", 62.0), ("D", 84.0)):
+    for m in months[months >= pd.Timestamp("2021-01-01")]:
+        if m == pd.Timestamp("2026-10-01"): continue
+        rows.append({"Station Code": f"NEST {sfx}", "Station Name": f"Nest {sfx}", "State": "Tamil Nadu", "District": "Alpha", "Tehsil": "Alpha-T1", "Block": "",
+                     "Village": "N", "Latitude": 11.1234, "Longitude": 77.1234, "Agency": "CGWB", "Well Type": "Piezometer", "Well Use": "Monitoring",
+                     "Well Depth": 100, "Aquifer Type": "Confined", "Major Aquifer": "Granite", "Data Acquisition Time": m.strftime("%d-%m-%Y 10:00"),
+                     "Data Value": base + np.sin(m.month), "Unit": "m"})
+for k in range(3):
+    for m in months[months >= pd.Timestamp("2021-01-01")]:
+        if m == pd.Timestamp("2026-10-01"): continue
+        rows.append({"Station Code": f"DASH{k}", "Station Name": f"Dash {k}", "State": "Tamil Nadu", "District": "Delta", "Tehsil": "-", "Block": "",
+                     "Village": "X", "Latitude": 13.0 + k / 50, "Longitude": 79.8, "Agency": "State GWD", "Well Type": "Dug well", "Well Use": "Monitoring",
+                     "Well Depth": 30, "Aquifer Type": "Unconfined", "Major Aquifer": "Alluvium", "Data Acquisition Time": m.strftime("%d-%m-%Y 10:00"),
+                     "Data Value": 7 + k, "Unit": "m"})
 gw = pd.DataFrame(rows)
 dup = gw[gw["Station Code"] == "W00003"].copy(); dup["Latitude"] += .2; dup["Station Name"] = "Other well"; gw = pd.concat([gw, dup.head(10)])   # conflicting duplicate code
 gw.to_csv(os.path.join(D, "gw_tn.csv"), index=False)
